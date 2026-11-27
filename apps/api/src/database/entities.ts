@@ -3,6 +3,7 @@ import { EntitySchema } from 'typeorm';
 export interface User {
   id: string;
   email: string;
+  connectionCode: string;
   passwordHash: string;
   fullName: string;
   isActive: boolean;
@@ -48,6 +49,7 @@ export const UserEntity = new EntitySchema<User>({
   columns: {
     id: { type: 'uuid', primary: true, generated: 'uuid' },
     email: { type: 'varchar', length: 320, unique: true },
+    connectionCode: { name: 'connection_code', type: 'varchar', length: 32, unique: true, default: () => "upper(replace(gen_random_uuid()::text, '-', ''))", select: false },
     passwordHash: {
       name: 'password_hash',
       type: 'varchar',

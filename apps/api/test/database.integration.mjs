@@ -1,10 +1,12 @@
 import 'reflect-metadata';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { strict as assert } from 'node:assert';
 import { Client } from 'pg';
 import { DataSource } from 'typeorm';
 import { databaseOptions } from '../dist/database/config.js';
 import { seedDemoData } from '../dist/database/seed.js';
+import { AuthService, ArgonPasswordHasher } from '../dist/auth/auth.service.js';
+import { JwtService } from '@nestjs/jwt';
 
 const options = databaseOptions(process.env);
 const schema = `test_${randomUUID().replaceAll('-', '')}`;
@@ -19,6 +21,39 @@ try {
     const roles = await dataSource.query('SELECT name FROM roles ORDER BY name');
     assert.deepEqual(roles.map((role) => role.name), ['admin', 'parent', 'student', 'tech_admin', 'tutor']);
     const users = await dataSource.query(`INSERT INTO users (email, password_hash, full_name) VALUES ('a@example.test', 'hash', 'Tutor'), ('b@example.test', 'hash', 'Tutor 2'), ('c@example.test', 'hash', 'Student') RETURNING id`);
+    await dataSource.query("INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE name='tutor'", [users[0].id]);
+    const codes = await dataSource.query('SELECT id, connection_code FROM users ORDER BY email');
+    assert.equal(new Set(codes.map((user) => user.connection_code)).size, 3);
+    assert.ok(codes.every((user) => /^[0-9A-F]{32}$/.test(user.connection_code)));
+    const tutorCode = codes.find((user) => user.id === users[0].id).connection_code;
+    const studentCode = codes.find((user) => user.id === users[2].id).connection_code;
+    await dataSource.query("INSERT INTO auth_invitations (code_hash, issuer_id, role) VALUES ($1, $2, 'student')", [createHash('sha256').update('TUT-LEGACY').digest('hex'), users[0].id]);
+    assert.deepEqual(await authLegacy(dataSource, users[0].id), true);
+    await dataSource.query("INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE name='student'", [users[2].id]);
+    process.env.JWT_ACCESS_SECRET = 'test-only-secret-with-at-least-32-characters';
+    const auth = new AuthService(dataSource, new ArgonPasswordHasher(), new JwtService());
+    await assert.rejects(auth.register({ email: 'new@example.test', password: 'Example123', fullName: 'Student', role: 'student', code: 'INVALID', consent: true }));
+    assert.deepEqual(await auth.register({ email: 'new@example.test', password: 'Example123', fullName: 'Student', role: 'student', code: tutorCode.toLowerCase(), consent: true }), { status: 'pending' });
+    const requests = await dataSource.query("SELECT owner_id, status FROM registration_requests WHERE user_id=(SELECT id FROM users WHERE email='new@example.test')");
+    assert.equal(requests[0].owner_id, users[0].id);
+    assert.equal(requests[0].status, 'pending');
+    await assert.rejects(auth.register({ email: 'incorrect@example.test', password: 'Example123', fullName: 'Parent', role: 'parent', code: tutorCode, consent: true }));
+    assert.deepEqual(await auth.register({ email: 'parent@example.test', password: 'Example123', fullName: 'Parent', role: 'parent', code: studentCode, consent: true }), { status: 'pending' });
+    const parentRequest = await dataSource.query("SELECT owner_id FROM registration_requests WHERE user_id=(SELECT id FROM users WHERE email='parent@example.test')");
+    assert.equal(parentRequest[0].owner_id, users[2].id);
+    await dataSource.query('UPDATE users SET is_active=false WHERE id=$1', [users[2].id]);
+    await assert.rejects(auth.register({ email: 'disabled@example.test', password: 'Example123', fullName: 'Parent', role: 'parent', code: studentCode, consent: true }));
+    await dataSource.query('UPDATE users SET is_active=true WHERE id=$1', [users[2].id]);
+    await assert.rejects(auth.login({ email: 'new@example.test', password: 'Example123' }));
+    await dataSource.query("UPDATE users SET is_active=true WHERE email='new@example.test'");
+    await assert.rejects(auth.login({ email: 'new@example.test', password: 'WrongPassword1' }));
+    const token = await auth.login({ email: 'new@example.test', password: 'Example123' });
+    assert.equal(new JwtService().verify(token.accessToken, { secret: process.env.JWT_ACCESS_SECRET }).roles[0], 'student');
+    const ownCode = await auth.getOwnCode(`Bearer ${token.accessToken}`);
+    assert.match(ownCode.code, /^[0-9A-F]{32}$/);
+    await assert.rejects(auth.getOwnCode('Bearer invalid'));
+    await dataSource.query("UPDATE users SET is_active=false WHERE email='new@example.test'");
+    await assert.rejects(auth.getOwnCode(`Bearer ${token.accessToken}`));
     const group = await dataSource.query(`INSERT INTO classes (name) VALUES ('Test') RETURNING id`);
     await dataSource.query('INSERT INTO tutor_students (tutor_id, student_id) VALUES ($1, $2)', [users[0].id, users[2].id]);
     await dataSource.query('INSERT INTO class_tutors (class_id, tutor_id) VALUES ($1, $2), ($1, $3)', [group[0].id, users[0].id, users[1].id]);
@@ -36,10 +71,19 @@ try {
     const count = await dataSource.query('SELECT count(*)::int AS count FROM class_tutors WHERE class_id = $1', [group[0].id]);
     assert.equal(count[0].count, 2);
     await assert.rejects(dataSource.query('INSERT INTO tutor_students (tutor_id, student_id) VALUES ($1, $1)', [users[0].id]));
+    await assert.rejects(dataSource.undoLastMigration(), /Cannot revert/);
+    await dataSource.query('DELETE FROM registration_requests WHERE invitation_id IS NULL');
     await dataSource.undoLastMigration();
     console.log('Database migration and relations: OK');
   } finally { await dataSource.destroy(); }
 } finally {
   await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
   await admin.end();
+}
+
+async function authLegacy(source, ownerId) {
+  const service = new AuthService(source, new ArgonPasswordHasher(), new JwtService());
+  await service.register({ email: 'legacy@example.test', password: 'Example123', fullName: 'Legacy', role: 'student', code: 'TUT-LEGACY', consent: true });
+  const rows = await source.query("SELECT owner_id, invitation_id FROM registration_requests WHERE user_id=(SELECT id FROM users WHERE email='legacy@example.test')");
+  return rows[0].owner_id === ownerId && rows[0].invitation_id !== null;
 }
