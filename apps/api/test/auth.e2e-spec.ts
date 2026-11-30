@@ -1,15 +1,36 @@
 import { Test } from '@nestjs/testing';
-import type { INestApplication } from '@nestjs/common';
+import { UnauthorizedException, type INestApplication } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import request from 'supertest';
 import { AuthController } from '../src/auth/auth.controller.js';
+import { AccessTokenGuard } from '../src/auth/access-token.guard.js';
 import { AuthService } from '../src/auth/auth.service.js';
 
 describe('Auth HTTP endpoints', () => {
   let app: INestApplication;
-  const auth = { register: vi.fn().mockResolvedValue({ status: 'pending' }), login: vi.fn().mockResolvedValue({ accessToken: 'test-token' }), getOwnCode: vi.fn().mockResolvedValue({ code: 'TEST-CODE' }) };
+  const id = '10000000-0000-4000-8000-000000000001';
+  const tokens = { accessToken: 'test-token', refreshToken: 'test-refresh' };
+  const auth = {
+    register: vi.fn().mockResolvedValue({ status: 'pending' }),
+    login: vi.fn().mockResolvedValue(tokens),
+    authenticate: vi.fn((header: string | undefined) => {
+      if (header !== 'Bearer test-token') throw new UnauthorizedException();
+      return { userId: 'user-id', sessionId: id };
+    }),
+    getOwnCode: vi.fn().mockResolvedValue({ code: 'TEST-CODE' }),
+    refresh: vi.fn().mockResolvedValue(tokens),
+    logout: vi.fn().mockResolvedValue(undefined),
+    revokeSession: vi.fn().mockResolvedValue(undefined),
+  };
   beforeAll(async () => {
-    const module = await Test.createTestingModule({ controllers: [AuthController], providers: [{ provide: AuthService, useValue: auth }] }).overrideGuard(ThrottlerGuard).useValue({ canActivate: () => true }).compile();
+    const module = await Test.createTestingModule({
+      controllers: [AuthController],
+      providers: [
+        { provide: AuthService, useValue: auth },
+        { provide: APP_GUARD, useClass: AccessTokenGuard },
+      ],
+    }).overrideGuard(ThrottlerGuard).useValue({ canActivate: () => true }).compile();
     app = module.createNestApplication();
     await app.init();
   });
@@ -17,11 +38,21 @@ describe('Auth HTTP endpoints', () => {
   it('exposes registration and returns pending', async () => {
     await request(app.getHttpServer()).post('/auth/register').send({ role: 'student' }).expect(201).expect({ status: 'pending' });
   });
-  it('exposes login and returns the access token', async () => {
-    await request(app.getHttpServer()).post('/auth/login').send({ email: 'a@example.com', password: 'Example123' }).expect(200).expect({ accessToken: 'test-token' });
+  it('returns both tokens without caching login or refresh responses', async () => {
+    await request(app.getHttpServer()).post('/auth/login').send({ email: 'a@example.com', password: 'Example123' }).expect(200).expect('Cache-Control', 'no-store').expect(tokens);
+    await request(app.getHttpServer()).post('/auth/refresh').send({ refreshToken: 'current' }).expect(200).expect('Cache-Control', 'no-store').expect(tokens);
+    expect(auth.refresh).toHaveBeenCalledWith({ refreshToken: 'current' });
   });
-  it('forwards bearer authorization and prevents caching of the code', async () => {
+  it('requires a verified session and passes its account ID to the code handler', async () => {
+    await request(app.getHttpServer()).get('/auth/me/code').expect(401);
     await request(app.getHttpServer()).get('/auth/me/code').set('Authorization', 'Bearer test-token').expect(200).expect('Cache-Control', 'no-store').expect({ code: 'TEST-CODE' });
-    expect(auth.getOwnCode).toHaveBeenCalledWith('Bearer test-token');
+    expect(auth.getOwnCode).toHaveBeenCalledExactlyOnceWith('user-id');
+  });
+  it('logs out with a refresh token and requires JWT authentication for revocation by ID', async () => {
+    await request(app.getHttpServer()).post('/auth/logout').send({ refreshToken: 'current' }).expect(204);
+    expect(auth.logout).toHaveBeenCalledWith({ refreshToken: 'current' });
+    await request(app.getHttpServer()).delete(`/auth/sessions/${id}`).expect(401);
+    await request(app.getHttpServer()).delete(`/auth/sessions/${id}`).set('Authorization', 'Bearer test-token').expect(204);
+    expect(auth.revokeSession).toHaveBeenCalledExactlyOnceWith('user-id', id);
   });
 });

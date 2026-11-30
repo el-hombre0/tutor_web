@@ -89,6 +89,7 @@ export default function Home() {
             <a href="#services">Направления</a>
             <a href="#how">Как всё устроено</a>
             <a href="#contacts">Контакты</a>
+            <Link href="/account">Личный кабинет</Link>
           </nav>
           <div className="ml-auto flex items-center gap-2 lg:ml-0">
             <Button variant="ghost" size="sm" asChild>

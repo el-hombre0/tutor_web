@@ -1,11 +1,15 @@
 import {
+  applyDecorators,
   Body,
   Controller,
+  Delete,
   Get,
   Header,
-  Headers,
   HttpCode,
+  Param,
+  ParseUUIDPipe,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import {
@@ -15,6 +19,8 @@ import {
   ApiConflictResponse,
   ApiCreatedResponse,
   ApiInternalServerErrorResponse,
+  ApiNoContentResponse,
+  ApiNotFoundResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
@@ -22,31 +28,21 @@ import {
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { ThrottlerGuard } from '@nestjs/throttler';
-import { AuthService } from './auth.service.js';
+import { Public, type AuthenticatedRequest } from './access-token.guard.js';
+import { AuthService, type SessionTokens } from './auth.service.js';
 
 @ApiTags('Auth')
-@ApiTooManyRequestsResponse({
-  description:
-    'Limit of five requests per minute per IP to this endpoint exceeded.',
-  headers: {
-    'Retry-After': {
-      description: 'Seconds until retry is allowed.',
-      schema: { type: 'integer' },
-    },
-  },
-  schema: errorSchema(429),
-})
 @ApiInternalServerErrorResponse({
   description: 'An unexpected server error occurred.',
   schema: errorSchema(500),
 })
 @Controller('auth')
-@UseGuards(ThrottlerGuard)
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   /** Returns the current user's code. */
   @Get('me/code')
+  @RateLimited()
   @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: "Get the authenticated user's connection code" })
   @ApiBearerAuth()
@@ -63,15 +59,17 @@ export class AuthController {
   })
   @ApiUnauthorizedResponse({
     description:
-      'JWT is missing, invalid or expired, or the account is inactive or unavailable.',
+      'JWT, session or account is missing, invalid, expired, revoked or inactive.',
     schema: errorSchema(401),
   })
-  getOwnCode(@Headers('authorization') authorization: string | undefined) {
-    return this.auth.getOwnCode(authorization);
+  getOwnCode(@Req() request: AuthenticatedRequest) {
+    return this.auth.getOwnCode(request.auth.userId);
   }
 
   /** Creates a pending registration request. */
   @Post('register')
+  @Public()
+  @RateLimited()
   @ApiOperation({ summary: 'Submit a student or parent registration request' })
   @ApiBody({
     schema: {
@@ -124,9 +122,12 @@ export class AuthController {
     return this.auth.register(body);
   }
 
-  /** Exchanges active user credentials for a short-lived access token. */
+  /** Exchanges active user credentials for access and refresh tokens. */
   @Post('login')
+  @Public()
+  @RateLimited()
   @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
   @ApiOperation({ summary: 'Log in with email and password' })
   @ApiBody({
     schema: {
@@ -135,19 +136,7 @@ export class AuthController {
       properties: { email: emailSchema(), password: passwordSchema() },
     },
   })
-  @ApiOkResponse({
-    description: 'An access token was issued for the active account.',
-    schema: {
-      type: 'object',
-      required: ['accessToken'],
-      properties: {
-        accessToken: {
-          type: 'string',
-          description: 'JWT valid for 15 minutes.',
-        },
-      },
-    },
-  })
+  @ApiOkResponse(tokenResponse())
   @ApiBadRequestResponse({
     description: 'Invalid email or password format.',
     schema: errorSchema(400, 'Bad Request'),
@@ -156,9 +145,89 @@ export class AuthController {
     description: 'Invalid credentials or inactive account.',
     schema: errorSchema(401, 'Unauthorized'),
   })
-  login(@Body() body: unknown) {
+  login(@Body() body: unknown): Promise<SessionTokens> {
     return this.auth.login(body);
   }
+
+  /** Rotates the current refresh token for its session. */
+  @Post('refresh')
+  @Public()
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Rotate a refresh token and issue a new token pair' })
+  @ApiBody(refreshBody())
+  @ApiOkResponse(tokenResponse())
+  @ApiUnauthorizedResponse({ description: 'Refresh token or account is inactive or invalid.', schema: errorSchema(401) })
+  refresh(@Body() body: unknown): Promise<SessionTokens> {
+    return this.auth.refresh(body);
+  }
+
+  /** Logs out by revoking the session for the supplied refresh token. */
+  @Post('logout')
+  @Public()
+  @HttpCode(204)
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: 'Log out of a session using its current refresh token' })
+  @ApiBody(refreshBody())
+  @ApiNoContentResponse({ description: 'The session is revoked.' })
+  @ApiUnauthorizedResponse({ description: 'Refresh token is invalid or superseded.', schema: errorSchema(401) })
+  logout(@Body() body: unknown) {
+    return this.auth.logout(body);
+  }
+
+  /** Revokes an owned session by ID. */
+  @Delete('sessions/:id')
+  @HttpCode(204)
+  @ApiOperation({ summary: 'Revoke one of the authenticated account’s sessions' })
+  @ApiBearerAuth()
+  @ApiNoContentResponse({ description: 'The session is revoked.' })
+  @ApiBadRequestResponse({ description: 'Session ID must be a UUID.', schema: errorSchema(400, 'Bad Request') })
+  @ApiUnauthorizedResponse({ description: 'An active access JWT is required.', schema: errorSchema(401) })
+  @ApiNotFoundResponse({ description: 'No session with this ID belongs to the authenticated account.', schema: errorSchema(404) })
+  revokeSession(@Req() request: AuthenticatedRequest, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.auth.revokeSession(request.auth.userId, id);
+  }
+}
+
+function RateLimited() {
+  return applyDecorators(
+    UseGuards(ThrottlerGuard),
+    ApiTooManyRequestsResponse({
+      description: 'Limit of five requests per minute per IP to this endpoint exceeded.',
+      headers: {
+        'Retry-After': {
+          description: 'Seconds until retry is allowed',
+          schema: { type: 'integer' },
+        },
+      },
+      schema: errorSchema(429),
+    }),
+  );
+}
+
+function tokenResponse() {
+  return {
+    description: 'An access and refresh token pair for the session.',
+    headers: { 'Cache-Control': { schema: { type: 'string', enum: ['no-store'] } } },
+    schema: {
+      type: 'object',
+      required: ['accessToken', 'refreshToken'],
+      properties: {
+        accessToken: { type: 'string', description: 'JWT valid for 15 minutes.' },
+        refreshToken: { type: 'string', description: 'Single-use credential valid for 30 days. Its prefix before the dot is the session ID.' },
+      },
+    },
+  };
+}
+
+function refreshBody() {
+  return {
+    schema: {
+      type: 'object',
+      required: ['refreshToken'],
+      properties: { refreshToken: { type: 'string', minLength: 80, maxLength: 80, writeOnly: true } },
+    },
+  };
 }
 
 function emailSchema() {

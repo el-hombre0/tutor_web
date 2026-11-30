@@ -48,12 +48,44 @@ try {
     await dataSource.query("UPDATE users SET is_active=true WHERE email='new@example.test'");
     await assert.rejects(auth.login({ email: 'new@example.test', password: 'WrongPassword1' }));
     const token = await auth.login({ email: 'new@example.test', password: 'Example123' });
-    assert.equal(new JwtService().verify(token.accessToken, { secret: process.env.JWT_ACCESS_SECRET }).roles[0], 'student');
-    const ownCode = await auth.getOwnCode(`Bearer ${token.accessToken}`);
+    const jwt = new JwtService();
+    const { sub, sid, roles: userRoles } = jwt.verify(token.accessToken, { secret: process.env.JWT_ACCESS_SECRET });
+    assert.equal(userRoles[0], 'student');
+    const [saved] = await dataSource.query('SELECT token_hash FROM refresh_sessions WHERE id=$1', [sid]);
+    assert.equal(saved.token_hash, createHash('sha256').update(token.refreshToken).digest('hex'));
+    const principal = await auth.authenticate(`Bearer ${token.accessToken}`);
+    const ownCode = await auth.getOwnCode(principal.userId);
     assert.match(ownCode.code, /^[0-9A-F]{32}$/);
-    await assert.rejects(auth.getOwnCode('Bearer invalid'));
+    await assert.rejects(auth.authenticate('Bearer invalid'), { status: 401 });
+
+    const expired = jwt.sign({ sub, sid }, { secret: process.env.JWT_ACCESS_SECRET, expiresIn: -1 });
+    await assert.rejects(auth.authenticate(`Bearer ${expired}`), { status: 401 });
+    const attempts = await Promise.allSettled([auth.refresh(token), auth.refresh(token)]);
+    const [successful] = attempts.filter((attempt) => attempt.status === 'fulfilled');
+    assert.equal(attempts.filter((attempt) => attempt.status === 'fulfilled').length, 1);
+    assert.equal(attempts.find((attempt) => attempt.status === 'rejected').reason.getStatus(), 401);
+    assert.notEqual(successful.value.refreshToken, token.refreshToken);
+    assert.equal((await auth.authenticate(`Bearer ${successful.value.accessToken}`)).sessionId, sid);
+    await assert.rejects(auth.refresh(token), { status: 401 });
+    await assert.rejects(auth.revokeSession(users[0].id, sid), { status: 404 });
+    await auth.logout(successful.value);
+    await assert.rejects(auth.refresh(successful.value), { status: 401 });
+    await assert.rejects(auth.authenticate(`Bearer ${successful.value.accessToken}`), { status: 401 });
+
+    const other = await auth.login({ email: 'new@example.test', password: 'Example123' });
+    const otherPrincipal = await auth.authenticate(`Bearer ${other.accessToken}`);
+    await auth.revokeSession(otherPrincipal.userId, otherPrincipal.sessionId);
+    await assert.rejects(auth.refresh(other), { status: 401 });
+    const active = await auth.login({ email: 'new@example.test', password: 'Example123' });
+    const activePrincipal = await auth.authenticate(`Bearer ${active.accessToken}`);
+    await dataSource.query('UPDATE refresh_sessions SET expires_at=now() WHERE id=$1', [activePrincipal.sessionId]);
+    await assert.rejects(auth.refresh(active), { status: 401 });
+    await assert.rejects(auth.authenticate(`Bearer ${active.accessToken}`), { status: 401 });
+
+    const disabled = await auth.login({ email: 'new@example.test', password: 'Example123' });
     await dataSource.query("UPDATE users SET is_active=false WHERE email='new@example.test'");
-    await assert.rejects(auth.getOwnCode(`Bearer ${token.accessToken}`));
+    await assert.rejects(auth.authenticate(`Bearer ${disabled.accessToken}`), { status: 401 });
+    await assert.rejects(auth.refresh(disabled), { status: 401 });
     const group = await dataSource.query(`INSERT INTO classes (name) VALUES ('Test') RETURNING id`);
     await dataSource.query('INSERT INTO tutor_students (tutor_id, student_id) VALUES ($1, $2)', [users[0].id, users[2].id]);
     await dataSource.query('INSERT INTO class_tutors (class_id, tutor_id) VALUES ($1, $2), ($1, $3)', [group[0].id, users[0].id, users[1].id]);

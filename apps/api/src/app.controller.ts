@@ -6,6 +6,7 @@ import {
   ApiTags,
 } from '@nestjs/swagger';
 import { AppService } from './app.service.js';
+import { Public } from './auth/access-token.guard.js';
 
 @ApiTags('Health')
 @Controller()
@@ -14,6 +15,7 @@ export class AppController {
 
   /** Returns API and database status. */
   @Get('health')
+  @Public()
   @ApiOperation({ summary: 'Check API and PostgreSQL availability' })
   @ApiOkResponse({
     description: 'API and database are available.',

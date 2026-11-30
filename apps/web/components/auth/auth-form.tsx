@@ -2,14 +2,17 @@
 
 import { useState, type FormEvent } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { ArrowRight, Eye, EyeOff, Info } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { validateRegistration } from '@/lib/auth-validation';
+import { withSessionLock } from '@/lib/session-lock';
 import { loginAction, registerAction } from '@/app/auth-actions';
 
 /** Displays the sign-in or invitation-based registration form. */
 export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
+  const router = useRouter();
   const register = mode === 'register';
   const [role, setRole] = useState<'student' | 'parent'>('student');
   const [visible, setVisible] = useState(false);
@@ -35,11 +38,12 @@ export function AuthForm({ mode }: { mode: 'login' | 'register' }) {
     try {
       const result = register
         ? await registerAction({ email, password, fullName: fields.name, role, code: fields.code, consent: fields.consent })
-        : await loginAction({ email, password });
+        : await withSessionLock(() => loginAction({ email, password }));
       if (result.kind === 'error') setMessage(result.message);
+      else if (result.kind === 'authenticated') router.replace('/account');
       else {
         setSuccess(true);
-        setMessage(result.kind === 'pending' ? 'Заявка отправлена. Дождитесь одобрения, после этого вы сможете войти.' : 'Вход выполнен. Личный кабинет находится в разработке.');
+        setMessage('Заявка отправлена. Дождитесь одобрения, после этого вы сможете войти.');
         form.reset();
       }
     } catch {

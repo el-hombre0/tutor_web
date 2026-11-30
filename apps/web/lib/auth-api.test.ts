@@ -1,6 +1,7 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { requestAuth } from './auth-api.ts';
+import { requestAccount, requestAuth } from './auth-api.ts';
+import { isSessionOriginAllowed } from './session-origin.ts';
 
 test('sends registration fields and recognizes pending status', async () => {
   let sent: RequestInit | undefined;
@@ -9,10 +10,48 @@ test('sends registration fields and recognizes pending status', async () => {
   assert.equal(JSON.parse(String(sent?.body)).role, 'parent');
 });
 test('recognizes login token without returning an invalid token', async () => {
-  const ok = await requestAuth('http://localhost:3001', 'login', { email: 'a@example.com', password: 'Example123' }, async () => new Response('{"accessToken":"a.b.c"}', { status: 200 }));
-  assert.deepEqual(ok, { kind: 'authenticated', accessToken: 'a.b.c' });
+  const refreshToken = `10000000-0000-4000-8000-000000000001.${'A'.repeat(43)}`;
+  const ok = await requestAuth('http://localhost:3001', 'login', { email: 'a@example.com', password: 'Example123' }, async () => Response.json({ accessToken: 'a.b.c', refreshToken }));
+  assert.deepEqual(ok, { kind: 'authenticated', accessToken: 'a.b.c', refreshToken });
+  const incomplete = await requestAuth('http://localhost:3001', 'login', {}, async () => Response.json({ accessToken: 'a.b.c' }));
+  assert.equal(incomplete.kind, 'error');
   const bad = await requestAuth('http://localhost:3001', 'login', {}, async () => new Response('{}', { status: 200 }));
   assert.equal(bad.kind, 'error');
+});
+
+test('retries the protected request with the rotated access token', async () => {
+  const refreshToken = `10000000-0000-4000-8000-000000000001.${'A'.repeat(43)}`;
+  const rotated = { kind: 'authenticated', accessToken: 'd.e.f', refreshToken: refreshToken.replaceAll('A', 'B') };
+  const calls: string[] = [];
+  const stored: object[] = [];
+  const result = await requestAccount('http://localhost:3001', { accessToken: 'a.b.c', refreshToken }, async (url, init) => {
+    if (url.endsWith('/refresh')) {
+      calls.push('refresh');
+      assert.deepEqual(JSON.parse(String(init.body)), { refreshToken });
+      return Response.json(rotated);
+    }
+    const bearer = new Headers(init.headers).get('authorization');
+    calls.push(String(bearer));
+    if (bearer === 'Bearer a.b.c') return new Response(null, { status: 401 });
+    assert.deepEqual(stored, [rotated]);
+    return Response.json({ code: 'A'.repeat(32) });
+  }, (tokens) => stored.push(tokens));
+  assert.deepEqual(calls, ['Bearer a.b.c', 'refresh', 'Bearer d.e.f']);
+  assert.deepEqual(result, { kind: 'account', code: 'A'.repeat(32) });
+});
+
+test('a rejected refresh does not overwrite cookies from a competing request', async () => {
+  const result = await requestAccount('http://localhost:3001', { refreshToken: 'stale' }, async () => new Response(null, { status: 401 }), () => assert.fail('Cookies must remain untouched'));
+  assert.deepEqual(result, { kind: 'expired' });
+});
+
+test('cookie operations require an exact same origin including scheme and port', () => {
+  assert.equal(isSessionOriginAllowed('https://tutor.test', 'tutor.test', true), true);
+  assert.equal(isSessionOriginAllowed('http://localhost:3000', 'localhost:3000', false), true);
+  for (const origin of [null, 'null', 'https://other.tutor.test', 'http://tutor.test', 'https://tutor.test:444']) {
+    assert.equal(isSessionOriginAllowed(origin, 'tutor.test', true), false);
+  }
+  assert.equal(isSessionOriginAllowed('https://tutor.test', null, true), false);
 });
 test('maps API failures and network errors to safe messages', async () => {
   for (const status of [400, 401, 409, 429, 500]) {

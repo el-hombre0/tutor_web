@@ -106,7 +106,12 @@ describe('OpenAPI (e2e)', () => {
     ).toEqual(['email', 'password']);
     expect(
       login.responses[200].content['application/json'].schema.required,
-    ).toEqual(['accessToken']);
+    ).toEqual(['accessToken', 'refreshToken']);
+    const refresh = paths['/auth/refresh'].post;
+    expect(refresh.requestBody.content['application/json'].schema.required).toEqual(['refreshToken']);
+    expect(refresh.responses[200].content['application/json'].schema.required).toEqual(['accessToken', 'refreshToken']);
+    expect(paths['/auth/logout'].post.responses).toHaveProperty('204');
+    expect(paths['/auth/sessions/{id}'].delete.security).toEqual([{ bearer: [] }]);
     expect(
       ownCode.responses[200].content['application/json'].schema.required,
     ).toEqual(['code']);
