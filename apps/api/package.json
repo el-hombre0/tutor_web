@@ -22,7 +22,10 @@
     "test:e2e": "vitest run --config ./vitest.config.e2e.ts",
     "migration:run": "node --env-file=../../.env ./node_modules/typeorm/cli.js migration:run -d dist/database/data-source.js",
     "migration:revert": "node --env-file=../../.env ./node_modules/typeorm/cli.js migration:revert -d dist/database/data-source.js",
-    "seed:demo": "node --env-file=../../.env dist/database/seed-cli.js"
+    "seed:demo": "node --env-file=../../.env dist/database/seed-cli.js",
+    "bootstrap:admin": "node --env-file-if-exists=../../.env dist/users/bootstrap-admin-cli.js",
+    "audit:permission": "node --env-file-if-exists=../../.env dist/audit/permission-cli.js",
+    "password:recover": "node --env-file-if-exists=../../.env dist/auth/password-recovery-cli.js"
   },
   "dependencies": {
     "@nestjs/common": "^12.0.1",

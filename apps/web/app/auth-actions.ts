@@ -1,8 +1,52 @@
 'use server';
 
 import { cookies, headers } from 'next/headers';
-import { requestAccount, requestAuth, requestLogout } from '@/lib/auth-api';
+import { requestAccount, requestAuth, requestLogout, requestWithSession } from '@/lib/auth-api';
 import { isSessionOriginAllowed } from '@/lib/session-origin';
+
+export interface RegistryUser {
+  id: string;
+  fullName: string;
+  email: string;
+  status: 'active' | 'inactive' | 'blocked';
+  roles?: string[];
+  canManage?: boolean;
+}
+
+export interface AuditEntry {
+  id: string;
+  occurredAt: string;
+  actorKind: 'user' | 'anonymous' | 'deployment';
+  actorId: string | null;
+  action: string;
+  objectType: string;
+  objectId: string | null;
+  relatedId: string | null;
+  role: string | null;
+  result: string;
+}
+
+export interface AuditPage {
+  events: AuditEntry[];
+  nextBeforeId: string | null;
+}
+
+export type AuditResult =
+  | { kind: 'page'; page: AuditPage }
+  | { kind: 'expired' | 'forbidden' }
+  | { kind: 'error'; message: string };
+
+type UserCommand =
+  | { type: 'list' }
+  | { type: 'get' | 'block' | 'unblock'; id: string }
+  | { type: 'assign' | 'remove'; id: string; role: 'admin' | 'tech_admin' }
+  | { type: 'create'; email: string; fullName: string; password: string };
+
+export type UserResult =
+  | { kind: 'list'; users: RegistryUser[] }
+  | { kind: 'user'; user: RegistryUser }
+  | { kind: 'updated' | 'expired' | 'forbidden' }
+  | { kind: 'error'; message: string };
 
 interface RegistrationInput { email: string; password: string; fullName: string; role: 'student' | 'parent'; code: string; consent: boolean }
 interface LoginInput { email: string; password: string }
@@ -31,10 +75,7 @@ export async function loginAction(input: LoginInput): Promise<ActionResult> {
 export async function accountAction() {
   if (!await allowSessionAction()) return rejectedOrigin();
   const jar = await cookies();
-  return requestAccount(apiUrl(), {
-    accessToken: jar.get(tokenCookieName('access'))?.value,
-    refreshToken: jar.get(tokenCookieName('refresh'))?.value,
-  }, fetch, (tokens) => writeTokens(jar, tokens));
+  return requestAccount(apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens));
 }
 
 /** Revokes the active browser session and expires its cookies. */
@@ -50,6 +91,75 @@ export async function logoutAction() {
     jar.set(tokenCookieName('refresh'), '', cookieOptions(0));
   }
   return result;
+}
+
+/** Uses the current session to read or manage accounts through the registry API. */
+export async function usersAction(command: UserCommand): Promise<UserResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  const request = registryRequest(command);
+  if (!request) return { kind: 'error', message: 'Некорректный запрос.' };
+
+  const jar = await cookies();
+  const result = await requestWithSession(
+    apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens), request.path, request.options,
+  );
+  if (result.kind !== 'response') return result;
+  const { response } = result;
+  if (response.status === 403) return { kind: 'forbidden' };
+  if (response.status === 404) return { kind: 'error', message: 'Учётная запись не найдена.' };
+  if (response.status === 409) return { kind: 'error', message: 'Этот адрес электронной почты уже зарегистрирован.' };
+  if (response.status === 400) return { kind: 'error', message: 'Проверьте данные формы.' };
+  if (response.status === 204) return { kind: 'updated' };
+  if (response.ok) {
+    if (command.type === 'list') return { kind: 'list', users: await response.json() };
+    return { kind: 'user', user: await response.json() };
+  }
+  return { kind: 'error', message: 'Сервер временно недоступен. Попробуйте позже.' };
+}
+
+/** Loads a page of audit events using the current session and audit permission. */
+export async function auditAction(beforeId?: string): Promise<AuditResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  if (beforeId !== undefined && (typeof beforeId !== 'string' || !/^[1-9][0-9]{0,18}$/.test(beforeId))) {
+    return { kind: 'error', message: 'Не удалось открыть следующую страницу журнала.' };
+  }
+  const jar = await cookies();
+  const path = beforeId === undefined ? '/audit' : `/audit?beforeId=${beforeId}`;
+  const result = await requestWithSession(apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens), path);
+  if (result.kind !== 'response') return result;
+  if (result.response.status === 403) return { kind: 'forbidden' };
+  if (result.response.ok) return { kind: 'page', page: await result.response.json() };
+  return { kind: 'error', message: 'Не удалось загрузить журнал аудита.' };
+}
+
+function registryRequest(command: UserCommand): { path: string; options?: RequestInit } | undefined {
+  if (!command || typeof command !== 'object') return;
+  if (command.type === 'list') return { path: '/users' };
+  if (command.type === 'create') {
+    const { email, fullName, password } = command;
+    return {
+      path: '/users',
+      options: { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, fullName, password }) },
+    };
+  }
+  if (typeof command.id !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(command.id)) return;
+  const path = `/users/${command.id}`;
+  switch (command.type) {
+    case 'get': return { path };
+    case 'block': return { path: `${path}/block`, options: { method: 'PUT' } };
+    case 'unblock': return { path: `${path}/block`, options: { method: 'DELETE' } };
+    case 'assign':
+    case 'remove':
+      if (command.role !== 'admin' && command.role !== 'tech_admin') return;
+      return { path: `${path}/roles/${command.role}`, options: { method: command.type === 'assign' ? 'PUT' : 'DELETE' } };
+  }
+}
+
+function readTokens(jar: Awaited<ReturnType<typeof cookies>>) {
+  return {
+    accessToken: jar.get(tokenCookieName('access'))?.value,
+    refreshToken: jar.get(tokenCookieName('refresh'))?.value,
+  };
 }
 
 function apiUrl() {

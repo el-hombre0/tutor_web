@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { requestAccount, requestAuth } from './auth-api.ts';
+import { requestAccount, requestAuth, requestWithSession } from './auth-api.ts';
 import { isSessionOriginAllowed } from './session-origin.ts';
 
 test('sends registration fields and recognizes pending status', async () => {
@@ -34,10 +34,18 @@ test('retries the protected request with the rotated access token', async () => 
     calls.push(String(bearer));
     if (bearer === 'Bearer a.b.c') return new Response(null, { status: 401 });
     assert.deepEqual(stored, [rotated]);
+    if (url.endsWith('/users')) {
+      assert.equal(init.method, 'HEAD');
+      return new Response(null, { status: 200 });
+    }
+    if (url.endsWith('/audit')) {
+      assert.equal(init.method, 'HEAD');
+      return new Response(null, { status: 403 });
+    }
     return Response.json({ code: 'A'.repeat(32) });
   }, (tokens) => stored.push(tokens));
-  assert.deepEqual(calls, ['Bearer a.b.c', 'refresh', 'Bearer d.e.f']);
-  assert.deepEqual(result, { kind: 'account', code: 'A'.repeat(32) });
+  assert.deepEqual(calls, ['Bearer a.b.c', 'refresh', 'Bearer d.e.f', 'Bearer d.e.f', 'Bearer d.e.f']);
+  assert.deepEqual(result, { kind: 'account', code: 'A'.repeat(32), canAccessUserRegistry: true, canAccessAudit: false });
 });
 
 test('a rejected refresh does not overwrite cookies from a competing request', async () => {
@@ -61,4 +69,25 @@ test('maps API failures and network errors to safe messages', async () => {
   }
   const response = await requestAuth('http://localhost:3001', 'register', {}, async () => { throw new Error('offline'); });
   assert.equal(response.kind, 'error');
+});
+
+test('does not rotate a valid session when the API denies an administrative action', async () => {
+  const result = await requestWithSession('http://localhost:3001', { accessToken: 'a.b.c' }, async (url, init) => {
+    assert.equal(url, 'http://localhost:3001/users/example/block');
+    assert.equal(init.method, 'PUT');
+    return new Response(null, { status: 403 });
+  }, () => assert.fail('Cookies must remain untouched'), '/users/example/block', { method: 'PUT' });
+  assert.equal(result.kind, 'response');
+  if (result.kind === 'response') assert.equal(result.response.status, 403);
+});
+
+test('independently checks access to the registry and audit journal', async () => {
+  const result = await requestAccount('http://localhost:3001', { accessToken: 'a.b.c' }, async (url, init) => {
+    if (url.endsWith('/auth/me/code')) return Response.json({ code: 'A'.repeat(32) });
+    assert.equal(init.method, 'HEAD');
+    if (url === 'http://localhost:3001/audit') return new Response(null, { status: 200 });
+    assert.equal(url, 'http://localhost:3001/users');
+    return new Response(null, { status: 403 });
+  }, () => assert.fail('Cookies must remain untouched'));
+  assert.deepEqual(result, { kind: 'account', code: 'A'.repeat(32), canAccessUserRegistry: false, canAccessAudit: true });
 });

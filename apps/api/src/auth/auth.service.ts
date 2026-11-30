@@ -3,6 +3,7 @@ import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import * as argon2 from 'argon2';
+import { auditMutation, recordAudit } from '../audit/audit.js';
 import { validateLogin, validateRegistration } from './validation.js';
 
 export interface PasswordHasher { hash(password: string): Promise<string>; verify(hash: string, password: string): Promise<boolean>; }
@@ -42,7 +43,7 @@ export class AuthService {
     const sessions: Array<{ id: string }> = await this.db.query(
       `SELECT s.id FROM refresh_sessions s JOIN users u ON u.id = s.user_id
        WHERE s.id = $1 AND u.id = $2 AND s.revoked_at IS NULL AND s.expires_at > now()
-         AND u.is_active = true AND u.deleted_at IS NULL`,
+         AND u.is_active = true AND u.blocked_at IS NULL AND u.deleted_at IS NULL`,
       [payload.sid, payload.sub],
     );
     if (!sessions.length) throw new UnauthorizedException();
@@ -52,7 +53,7 @@ export class AuthService {
   /** Returns the connection code for the authenticated account. */
   async getOwnCode(userId: string): Promise<{ code: string }> {
     const users: Array<{ connection_code: string }> = await this.db.query(
-      'SELECT connection_code FROM users WHERE id = $1 AND is_active = true AND deleted_at IS NULL',
+      'SELECT connection_code FROM users WHERE id = $1 AND is_active = true AND blocked_at IS NULL AND deleted_at IS NULL',
       [userId],
     );
     if (!users.length) throw new UnauthorizedException();
@@ -66,8 +67,8 @@ export class AuthService {
     try {
       await this.db.transaction(async (tx) => {
         const requiredRole = input.role === 'student' ? 'tutor' : 'student';
-        const owners: Array<{ id: string }> = await tx.query(`SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE u.connection_code=$1 AND u.is_active=true AND u.deleted_at IS NULL AND r.name=$2 LIMIT 1`, [input.code.toUpperCase(), requiredRole]);
-        const invitations: Array<{ id: string; issuer_id: string }> = owners.length ? [] : await tx.query(`SELECT i.id, i.issuer_id FROM auth_invitations i JOIN users u ON u.id=i.issuer_id JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE i.code_hash=$1 AND i.role=$2 AND i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at>now()) AND u.is_active=true AND u.deleted_at IS NULL AND r.name=$3 LIMIT 1`, [createHash('sha256').update(input.code).digest('hex'), input.role, requiredRole]);
+        const owners: Array<{ id: string }> = await tx.query(`SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE u.connection_code=$1 AND u.is_active=true AND u.blocked_at IS NULL AND u.deleted_at IS NULL AND r.name=$2 LIMIT 1`, [input.code.toUpperCase(), requiredRole]);
+        const invitations: Array<{ id: string; issuer_id: string }> = owners.length ? [] : await tx.query(`SELECT i.id, i.issuer_id FROM auth_invitations i JOIN users u ON u.id=i.issuer_id JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id WHERE i.code_hash=$1 AND i.role=$2 AND i.revoked_at IS NULL AND (i.expires_at IS NULL OR i.expires_at>now()) AND u.is_active=true AND u.blocked_at IS NULL AND u.deleted_at IS NULL AND r.name=$3 LIMIT 1`, [createHash('sha256').update(input.code).digest('hex'), input.role, requiredRole]);
         const ownerId = owners[0]?.id ?? invitations[0]?.issuer_id;
         if (!ownerId) throw new BadRequestException('Недействительный код приглашения');
         const roles = await tx.query('SELECT id FROM roles WHERE name=$1', [input.role]);
@@ -75,6 +76,7 @@ export class AuthService {
         const rows = await tx.query('INSERT INTO users (email,password_hash,full_name,is_active) VALUES ($1,$2,$3,false) RETURNING id', [input.email, hash, input.fullName]);
         await tx.query('INSERT INTO user_roles (user_id,role_id) VALUES ($1,$2)', [rows[0].id, roles[0].id]);
         await tx.query('INSERT INTO registration_requests (user_id,owner_id,invitation_id) VALUES ($1,$2,$3)', [rows[0].id, ownerId, invitations[0]?.id ?? null]);
+        await recordAudit(tx, { actorId: rows[0].id, action: 'role.assigned', objectType: 'user', objectId: rows[0].id, role: input.role });
       });
     } catch (error) {
       if (typeof error === 'object' && error !== null && 'code' in error && error.code === '23505') throw new ConflictException('Адрес электронной почты уже зарегистрирован');
@@ -86,7 +88,7 @@ export class AuthService {
   /** Verifies credentials and creates a refresh session with a new token pair. */
   async login(body: unknown): Promise<SessionTokens> {
     const input = validateLogin(body);
-    const users: Array<{ id: string; password_hash: string; is_active: boolean }> = await this.db.query('SELECT id,password_hash,is_active FROM users WHERE lower(email)=$1 AND deleted_at IS NULL LIMIT 1', [input.email]);
+    const users: Array<{ id: string; password_hash: string; is_active: boolean }> = await this.db.query('SELECT id,password_hash,is_active FROM users WHERE lower(email)=$1 AND blocked_at IS NULL AND deleted_at IS NULL LIMIT 1', [input.email]);
     const user = users[0];
     const valid = user ? await this.passwords.verify(user.password_hash, input.password) : false;
     if (!user || !valid || !user.is_active) throw new UnauthorizedException('Неверные учётные данные или аккаунт не активирован');
@@ -96,8 +98,8 @@ export class AuthService {
       const sessions: Array<{ id: string }> = await tx.query(
         `INSERT INTO refresh_sessions (id, user_id, token_hash, expires_at)
          SELECT $1, id, $2, now() + interval '720 hours' FROM users
-         WHERE id = $3 AND is_active = true AND deleted_at IS NULL RETURNING id`,
-        [sessionId, tokenHash(refreshToken), user.id],
+         WHERE id = $3 AND password_hash = $4 AND is_active = true AND blocked_at IS NULL AND deleted_at IS NULL FOR NO KEY UPDATE RETURNING id`,
+        [sessionId, tokenHash(refreshToken), user.id, user.password_hash],
       );
       if (!sessions.length) throw new UnauthorizedException();
       const accessToken = await this.signAccessToken(tx, user.id, sessionId);
@@ -116,7 +118,7 @@ export class AuthService {
            SET token_hash = $3, expires_at = now() + interval '720 hours'
            FROM users u
            WHERE s.id = $1 AND s.token_hash = $2 AND s.revoked_at IS NULL AND s.expires_at > now()
-             AND u.id = s.user_id AND u.is_active = true AND u.deleted_at IS NULL
+             AND u.id = s.user_id AND u.is_active = true AND u.blocked_at IS NULL AND u.deleted_at IS NULL
            RETURNING s.user_id
          ) SELECT user_id FROM rotated`,
         [current.sessionId, current.hash, tokenHash(refreshToken)],
@@ -130,26 +132,36 @@ export class AuthService {
   /** Revokes the session identified by its current refresh token. */
   async logout(body: unknown): Promise<void> {
     const current = parseRefreshToken(body);
-    const sessions: Array<{ id: string }> = await this.db.query(
-      `WITH revoked AS (
-         UPDATE refresh_sessions SET revoked_at = COALESCE(revoked_at, now())
-         WHERE id = $1 AND token_hash = $2 RETURNING id
-       ) SELECT id FROM revoked`,
-      [current.sessionId, current.hash],
-    );
-    if (!sessions.length) throw new UnauthorizedException();
+    await this.db.transaction(async (tx) => {
+      const [session]: Array<{ id: string; user_id: string }> = await tx.query(
+        `WITH revoked AS (
+           UPDATE refresh_sessions SET revoked_at = COALESCE(revoked_at, now())
+           WHERE id = $1 AND token_hash = $2 RETURNING id, user_id
+         ) SELECT id, user_id FROM revoked`,
+        [current.sessionId, current.hash],
+      );
+      if (!session) throw new UnauthorizedException();
+      await recordAudit(tx, {
+        actorId: session.user_id, action: 'session.revoked', objectType: 'session',
+        objectId: session.id, relatedId: session.user_id,
+      });
+    });
   }
 
   /** Revokes a session owned by the authenticated account. */
   async revokeSession(userId: string, sessionId: string): Promise<void> {
-    const sessions: Array<{ id: string }> = await this.db.query(
-      `WITH revoked AS (
-         UPDATE refresh_sessions SET revoked_at = COALESCE(revoked_at, now())
-         WHERE id = $1 AND user_id = $2 RETURNING id
-       ) SELECT id FROM revoked`,
-      [sessionId, userId],
-    );
-    if (!sessions.length) throw new NotFoundException();
+    await auditMutation(this.db, {
+      actorId: userId, action: 'session.revoked', objectType: 'session', objectId: sessionId, relatedId: userId,
+    }, async (tx) => {
+      const sessions: Array<{ id: string }> = await tx.query(
+        `WITH revoked AS (
+           UPDATE refresh_sessions SET revoked_at = COALESCE(revoked_at, now())
+           WHERE id = $1 AND user_id = $2 RETURNING id
+         ) SELECT id FROM revoked`,
+        [sessionId, userId],
+      );
+      if (!sessions.length) throw new NotFoundException();
+    });
   }
 
   private async signAccessToken(db: Pick<DataSource, 'query'>, userId: string, sessionId: string): Promise<string> {

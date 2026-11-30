@@ -6,9 +6,18 @@ import { DataSource } from 'typeorm';
 import { databaseOptions } from '../dist/database/config.js';
 import { seedDemoData } from '../dist/database/seed.js';
 import { AuthService, ArgonPasswordHasher } from '../dist/auth/auth.service.js';
+import { checkAudit } from './audit.integration.mjs';
+import { checkUserManagement } from './users.integration.mjs';
 import { JwtService } from '@nestjs/jwt';
 
-const options = databaseOptions(process.env);
+const options = databaseOptions({
+  POSTGRES_HOST: process.env.PGHOST,
+  POSTGRES_PORT: process.env.PGPORT,
+  POSTGRES_USER: process.env.PGUSER,
+  POSTGRES_PASSWORD: process.env.PGPASSWORD,
+  POSTGRES_DB: process.env.PGDATABASE,
+  ...process.env,
+});
 const schema = `test_${randomUUID().replaceAll('-', '')}`;
 const admin = new Client({ host: options.host, port: options.port, user: options.username, password: options.password, database: options.database });
 await admin.connect();
@@ -103,6 +112,12 @@ try {
     const count = await dataSource.query('SELECT count(*)::int AS count FROM class_tutors WHERE class_id = $1', [group[0].id]);
     assert.equal(count[0].count, 2);
     await assert.rejects(dataSource.query('INSERT INTO tutor_students (tutor_id, student_id) VALUES ($1, $1)', [users[0].id]));
+    await dataSource.query("INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE name='tutor'", [users[1].id]);
+    await checkUserManagement(dataSource, auth, users);
+    await dataSource.query("UPDATE users SET is_active=true WHERE email='new@example.test'");
+    await checkAudit(dataSource, auth, group[0].id);
+    await dataSource.undoLastMigration();
+    await dataSource.undoLastMigration();
     await assert.rejects(dataSource.undoLastMigration(), /Cannot revert/);
     await dataSource.query('DELETE FROM registration_requests WHERE invitation_id IS NULL');
     await dataSource.undoLastMigration();

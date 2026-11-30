@@ -53,10 +53,18 @@ export function AccountSession() {
         </>
       )}
       {account?.kind === 'account' && (
-        <dl>
-          <dt className="mb-2 text-sm font-semibold">Ваш код для привязки аккаунтов</dt>
-          <dd className="break-all font-mono text-sm">{account.code}</dd>
-        </dl>
+        <div className="space-y-4">
+          <dl>
+            <dt className="mb-2 text-sm font-semibold">Ваш код для привязки аккаунтов</dt>
+            <dd className="break-all font-mono text-sm">{account.code}</dd>
+          </dl>
+          {(account.canAccessUserRegistry || account.canAccessAudit) && (
+            <nav aria-label="Управление аккаунтами" className="flex flex-wrap gap-4 text-sm">
+              {account.canAccessUserRegistry && <Link href="/account/users" className="underline underline-offset-4">Управление пользователями</Link>}
+              {account.canAccessAudit && <Link href="/account/audit" className="underline underline-offset-4">Журнал аудита</Link>}
+            </nav>
+          )}
+        </div>
       )}
       {account && account.kind !== 'expired' && (
         <Button variant="ghost" onClick={signOut} disabled={loggingOut}>

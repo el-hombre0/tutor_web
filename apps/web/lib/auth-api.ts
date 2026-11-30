@@ -40,41 +40,64 @@ export async function requestAuth(baseUrl: string, endpoint: 'login' | 'register
   return { kind: 'error', message: 'Сервер вернул неожиданный ответ. Попробуйте позже.' };
 }
 
-/** Loads the private account code, rotating the session once if the access token fails. */
-export async function requestAccount(
+/** Calls a protected API endpoint, rotating the session once on a 401. */
+export async function requestWithSession(
   baseUrl: string,
   tokens: Partial<SessionTokens>,
   fetcher: Fetcher,
   storeRotation: (tokens: SessionTokens) => void,
-): Promise<{ kind: 'account'; code: string } | Expired | AuthError> {
-  async function loadCode(accessToken: string) {
-    return fetcher(`${baseUrl.replace(/\/$/, '')}/auth/me/code`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(10000),
+  path: string,
+  options?: RequestInit,
+): Promise<{ kind: 'response'; response: Response } | Expired | AuthError> {
+  function send(accessToken: string) {
+    const headers = new Headers(options?.headers);
+    headers.set('Authorization', `Bearer ${accessToken}`);
+    return fetcher(`${baseUrl.replace(/\/$/, '')}${path}`, {
+      ...options, headers, cache: 'no-store', signal: AbortSignal.timeout(10000),
     });
   }
 
   try {
-    let response = tokens.accessToken ? await loadCode(tokens.accessToken) : undefined;
+    let response = tokens.accessToken ? await send(tokens.accessToken) : undefined;
     if (!response || response.status === 401) {
       if (!tokens.refreshToken) return { kind: 'expired' };
       const result = await requestAuth(baseUrl, 'refresh', { refreshToken: tokens.refreshToken }, fetcher);
       if (result.kind === 'error' || result.kind === 'expired') return result;
       if (result.kind !== 'authenticated') return { kind: 'error', message: 'Сервер вернул неожиданный ответ.' };
       storeRotation(result);
-      response = await loadCode(result.accessToken);
+      response = await send(result.accessToken);
     }
-    if (response.status === 401) return { kind: 'expired' };
-    if (response.status === 429) return { kind: 'error', message: 'Слишком много запросов. Попробуйте через минуту.' };
-    if (response.ok) {
-      const data: unknown = await response.json();
-      if (data && typeof data === 'object' && 'code' in data && typeof data.code === 'string' && /^[A-F0-9]{32}$/.test(data.code)) {
-        return { kind: 'account', code: data.code };
-      }
-    }
+    return response.status === 401 ? { kind: 'expired' } : { kind: 'response', response };
   } catch {
     return { kind: 'error', message: 'Не удалось связаться с сервером. Попробуйте позже.' };
+  }
+}
+
+/** Loads the private account code and checks access to account tools using the current session. */
+export async function requestAccount(
+  baseUrl: string,
+  tokens: Partial<SessionTokens>,
+  fetcher: Fetcher,
+  storeRotation: (tokens: SessionTokens) => void,
+): Promise<{ kind: 'account'; code: string; canAccessUserRegistry: boolean; canAccessAudit: boolean } | Expired | AuthError> {
+  let accessToken = tokens.accessToken;
+  const result = await requestWithSession(baseUrl, tokens, fetcher, (rotated) => {
+    accessToken = rotated.accessToken;
+    storeRotation(rotated);
+  }, '/auth/me/code');
+  if (result.kind !== 'response') return result;
+  const { response } = result;
+  if (response.status === 429) return { kind: 'error', message: 'Слишком много запросов. Попробуйте через минуту.' };
+  if (response.ok) {
+    const data: unknown = await response.json().catch(() => null);
+    if (data && typeof data === 'object' && 'code' in data && typeof data.code === 'string' && /^[A-F0-9]{32}$/.test(data.code)) {
+      async function canAccess(path: string) {
+        const access = await requestWithSession(baseUrl, { accessToken }, fetcher, storeRotation, path, { method: 'HEAD' });
+        return access.kind === 'response' && access.response.ok;
+      }
+      const [canAccessUserRegistry, canAccessAudit] = await Promise.all([canAccess('/users'), canAccess('/audit')]);
+      return { kind: 'account', code: data.code, canAccessUserRegistry, canAccessAudit };
+    }
   }
   return { kind: 'error', message: 'Не удалось получить данные аккаунта. Попробуйте позже.' };
 }

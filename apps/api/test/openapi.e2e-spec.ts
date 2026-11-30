@@ -6,6 +6,12 @@ import { AppController } from '../src/app.controller.js';
 import { AppService } from '../src/app.service.js';
 import { AuthController } from '../src/auth/auth.controller.js';
 import { AuthService } from '../src/auth/auth.service.js';
+import { UsersController } from '../src/users/users.controller.js';
+import { UsersService } from '../src/users/users.service.js';
+import { AuditController } from '../src/audit/audit.controller.js';
+import { AccountWorkflows } from '../src/auth/account-workflows.js';
+import { AccountWorkflowsController } from '../src/auth/account-workflows.controller.js';
+import { DataSource } from 'typeorm';
 import { setupOpenApi } from '../src/openapi.js';
 
 describe('OpenAPI (e2e)', () => {
@@ -17,10 +23,13 @@ describe('OpenAPI (e2e)', () => {
 
   it('serves Swagger UI and documents the contracts for all API routes', async () => {
     const module = await Test.createTestingModule({
-      controllers: [AppController, AuthController],
+      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController],
       providers: [
         { provide: AppService, useValue: {} },
         { provide: AuthService, useValue: {} },
+        { provide: UsersService, useValue: {} },
+        { provide: DataSource, useValue: {} },
+        { provide: AccountWorkflows, useValue: {} },
       ],
     })
       .overrideGuard(ThrottlerGuard)
@@ -123,5 +132,20 @@ describe('OpenAPI (e2e)', () => {
     expect(health.security).toBeUndefined();
     expect(register.security).toBeUndefined();
     expect(login.security).toBeUndefined();
+    for (const path of ['/users', '/users/{id}', '/users/{id}/roles/{role}', '/users/{id}/block']) {
+      for (const operation of Object.values(paths[path])) {
+        expect(operation).toMatchObject({ security: [{ bearer: [] }] });
+      }
+    }
+    expect(paths['/audit'].head.security).toEqual([{ bearer: [] }]);
+    expect(paths['/audit'].get.security).toEqual([{ bearer: [] }]);
+    expect(paths['/registration-requests/{id}/approve'].post.security).toEqual([{ bearer: [] }]);
+    expect(paths['/users/{id}/password-recovery'].post.security).toEqual([{ bearer: [] }]);
+    expect(paths['/auth/password-recovery'].post.security).toBeUndefined();
+    expect(paths['/users'].head).toMatchObject({ security: [{ bearer: [] }] });
+    expect(paths['/users'].post.requestBody.content['application/json'].schema).toMatchObject({
+      required: ['email', 'password', 'fullName'],
+      additionalProperties: false,
+    });
   });
 });

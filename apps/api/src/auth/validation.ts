@@ -1,7 +1,8 @@
 import { BadRequestException } from '@nestjs/common';
 
-export interface RegistrationInput { email: string; password: string; fullName: string; role: 'student' | 'parent'; code: string; consent: true }
+export interface RegistrationInput extends AccountInput { role: 'student' | 'parent'; code: string; consent: true }
 export interface LoginInput { email: string; password: string }
+export interface AccountInput extends LoginInput { fullName: string }
 
 /** Validates and normalizes credentials received from a client. */
 export function validateLogin(value: unknown): LoginInput {
@@ -13,14 +14,37 @@ export function validateLogin(value: unknown): LoginInput {
   return { email, password: data.password };
 }
 
-/** Validates public registration without allowing privileged roles. */
-export function validateRegistration(value: unknown): RegistrationInput {
+function validateProfile(value: unknown): AccountInput {
   const credentials = validateLogin(value);
   const data = value as Record<string, unknown>;
   if (typeof data.fullName !== 'string' || !data.fullName.trim() || data.fullName.trim().length > 255) throw new BadRequestException('Укажите ФИО');
-  if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,128}$/.test(credentials.password)) throw new BadRequestException('Ненадёжный пароль');
+  validatePassword(credentials.password);
+  return { ...credentials, fullName: data.fullName.trim() };
+}
+
+/** Validates account creation fields and rejects client-defined roles. */
+export function validateAccountInput(value: unknown): AccountInput {
+  const profile = validateProfile(value);
+  if (Object.keys(value as object).some((key) => !['email', 'password', 'fullName'].includes(key))) {
+    throw new BadRequestException('Неизвестные поля учётной записи');
+  }
+  return profile;
+}
+
+/** Validates public registration without allowing privileged roles. */
+export function validateRegistration(value: unknown): RegistrationInput {
+  const profile = validateProfile(value);
+  const data = value as Record<string, unknown>;
   if (data.role !== 'student' && data.role !== 'parent') throw new BadRequestException('Недопустимая роль');
   if (typeof data.code !== 'string' || !data.code.trim() || data.code.length > 128) throw new BadRequestException('Укажите код приглашения');
   if (data.consent !== true) throw new BadRequestException('Требуется согласие');
-  return { ...credentials, fullName: data.fullName.trim(), role: data.role, code: data.code.trim(), consent: true };
+  return { ...profile, role: data.role, code: data.code.trim(), consent: true };
+}
+
+/** Validates a new password against the shared password policy. */
+export function validatePassword(value: unknown): string {
+  if (typeof value !== 'string' || value.length > 128 || !/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,128}$/.test(value)) {
+    throw new BadRequestException('Ненадёжный пароль');
+  }
+  return value;
 }
