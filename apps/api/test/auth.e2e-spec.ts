@@ -19,6 +19,8 @@ describe('Auth HTTP endpoints', () => {
       return { userId: 'user-id', sessionId: id };
     }),
     getOwnCode: vi.fn().mockResolvedValue({ code: 'TEST-CODE' }),
+    getOwnProfile: vi.fn().mockResolvedValue({ fullName: 'Анна Иванова', email: 'a@example.com' }),
+    updateOwnProfile: vi.fn().mockResolvedValue({ fullName: 'Анна Иванова', email: 'b@example.com' }),
     refresh: vi.fn().mockResolvedValue(tokens),
     logout: vi.fn().mockResolvedValue(undefined),
     revokeSession: vi.fn().mockResolvedValue(undefined),
@@ -54,5 +56,17 @@ describe('Auth HTTP endpoints', () => {
     await request(app.getHttpServer()).delete(`/auth/sessions/${id}`).expect(401);
     await request(app.getHttpServer()).delete(`/auth/sessions/${id}`).set('Authorization', 'Bearer test-token').expect(204);
     expect(auth.revokeSession).toHaveBeenCalledExactlyOnceWith('user-id', id);
+  });
+  it('only reads and updates the profile of the authenticated account', async () => {
+    const api = request(app.getHttpServer());
+    const changes = { fullName: 'Анна Иванова', email: 'b@example.com', currentPassword: 'Example123' };
+    await api.get('/auth/me/profile').expect(401);
+    await api.put('/auth/me/profile').send(changes).expect(401);
+    await api.get('/auth/me/profile').set('Authorization', 'Bearer test-token')
+      .expect(200).expect('Cache-Control', 'no-store').expect({ fullName: 'Анна Иванова', email: 'a@example.com' });
+    await api.put('/auth/me/profile').set('Authorization', 'Bearer test-token').send(changes)
+      .expect(200).expect('Cache-Control', 'no-store').expect({ fullName: 'Анна Иванова', email: 'b@example.com' });
+    expect(auth.getOwnProfile).toHaveBeenCalledExactlyOnceWith('user-id');
+    expect(auth.updateOwnProfile).toHaveBeenCalledExactlyOnceWith('user-id', id, changes);
   });
 });

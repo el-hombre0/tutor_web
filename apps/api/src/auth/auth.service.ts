@@ -1,14 +1,15 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import * as argon2 from 'argon2';
 import { auditMutation, recordAudit } from '../audit/audit.js';
-import { validateLogin, validateRegistration } from './validation.js';
+import { validateLogin, validateProfileUpdate, validateRegistration } from './validation.js';
 
 export interface PasswordHasher { hash(password: string): Promise<string>; verify(hash: string, password: string): Promise<boolean>; }
 export interface SessionTokens { accessToken: string; refreshToken: string }
 export interface AuthenticatedSession { userId: string; sessionId: string }
+export interface PersonalProfile { fullName: string; email: string }
 
 @Injectable()
 export class ArgonPasswordHasher implements PasswordHasher {
@@ -60,6 +61,50 @@ export class AuthService {
     return { code: users[0].connection_code };
   }
 
+  /** Returns the current account's personal data. */
+  async getOwnProfile(userId: string): Promise<PersonalProfile> {
+    const [profile]: PersonalProfile[] = await this.db.query(
+      'SELECT full_name AS "fullName", email FROM users WHERE id = $1 AND is_active AND blocked_at IS NULL AND deleted_at IS NULL',
+      [userId],
+    );
+    if (!profile) throw new UnauthorizedException();
+    return profile;
+  }
+
+  /** Updates the current profile and requires the current password for a new login email. */
+  async updateOwnProfile(userId: string, sessionId: string, body: unknown): Promise<PersonalProfile> {
+    const { fullName, email, currentPassword } = validateProfileUpdate(body);
+    return auditMutation(this.db, { actorId: userId, action: 'profile.updated', objectType: 'user', objectId: userId }, async (tx) => {
+      const [user]: Array<{ email: string; password_hash: string }> = await tx.query(
+        'SELECT email, password_hash FROM users WHERE id = $1 AND is_active AND blocked_at IS NULL AND deleted_at IS NULL FOR NO KEY UPDATE',
+        [userId],
+      );
+      if (!user) throw new UnauthorizedException();
+      const sessions: unknown[] = await tx.query(
+        'SELECT 1 FROM refresh_sessions WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at > now() FOR UPDATE',
+        [sessionId, userId],
+      );
+      if (!sessions.length) throw new UnauthorizedException();
+
+      if (user.email.toLowerCase() !== email) {
+        if (!currentPassword || !await this.passwords.verify(user.password_hash, currentPassword)) {
+          throw new ForbiddenException('Для смены почты укажите верный текущий пароль');
+        }
+        await tx.query('DELETE FROM password_recoveries WHERE user_id = $1', [userId]);
+      }
+
+      try {
+        await tx.query('UPDATE users SET full_name = $2, email = $3, updated_at = now() WHERE id = $1', [userId, fullName, email]);
+      } catch (error) {
+        if (typeof error === 'object' && error !== null && 'code' in error && error.code === '23505') {
+          throw new ConflictException('Этот адрес электронной почты уже зарегистрирован');
+        }
+        throw error;
+      }
+      return { fullName, email };
+    });
+  }
+
   /** Registers a student or parent as pending against a valid invitation. */
   async register(body: unknown): Promise<{ status: 'pending' }> {
     const input = validateRegistration(body);
@@ -98,8 +143,9 @@ export class AuthService {
       const sessions: Array<{ id: string }> = await tx.query(
         `INSERT INTO refresh_sessions (id, user_id, token_hash, expires_at)
          SELECT $1, id, $2, now() + interval '720 hours' FROM users
-         WHERE id = $3 AND password_hash = $4 AND is_active = true AND blocked_at IS NULL AND deleted_at IS NULL FOR NO KEY UPDATE RETURNING id`,
-        [sessionId, tokenHash(refreshToken), user.id, user.password_hash],
+         WHERE id = $3 AND password_hash = $4 AND lower(email) = $5
+           AND is_active = true AND blocked_at IS NULL AND deleted_at IS NULL FOR NO KEY UPDATE RETURNING id`,
+        [sessionId, tokenHash(refreshToken), user.id, user.password_hash, input.email],
       );
       if (!sessions.length) throw new UnauthorizedException();
       const accessToken = await this.signAccessToken(tx, user.id, sessionId);

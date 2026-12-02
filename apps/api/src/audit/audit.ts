@@ -7,7 +7,7 @@ type AuditAction =
   | 'relationship.added' | 'relationship.removed'
   | 'role.assigned' | 'role.removed'
   | 'password.recovery_issued' | 'password.recovered'
-  | 'session.revoked' | 'audit.read_granted' | 'audit.read_revoked';
+  | 'session.revoked' | 'audit.read_granted' | 'audit.read_revoked' | 'profile.updated';
 
 type AuditResult = 'success' | 'denied' | 'not_found' | 'invalid' | 'conflict' | 'failed';
 

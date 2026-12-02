@@ -118,6 +118,7 @@ function actionLabel(action: string) {
     'password.recovery_issued': 'Выдача токена восстановления',
     'password.recovered': 'Восстановление пароля',
     'session.revoked': 'Отзыв сессии',
+    'profile.updated': 'Изменение данных профиля',
     'audit.read_granted': 'Выдача доступа к журналу',
     'audit.read_revoked': 'Отзыв доступа к журналу',
   };

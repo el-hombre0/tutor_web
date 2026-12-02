@@ -3,23 +3,47 @@ import { BadRequestException } from '@nestjs/common';
 export interface RegistrationInput extends AccountInput { role: 'student' | 'parent'; code: string; consent: true }
 export interface LoginInput { email: string; password: string }
 export interface AccountInput extends LoginInput { fullName: string }
+export interface ProfileInput { fullName: string; email: string; currentPassword?: string }
 
 /** Validates and normalizes credentials received from a client. */
 export function validateLogin(value: unknown): LoginInput {
   if (!value || typeof value !== 'object') throw new BadRequestException('Некорректные данные');
   const data = value as Record<string, unknown>;
-  if (typeof data.email !== 'string' || typeof data.password !== 'string' || data.password.length < 1 || data.password.length > 128) throw new BadRequestException('Укажите почту и пароль');
-  const email = data.email.trim().toLowerCase();
-  if (email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Некорректная почта');
-  return { email, password: data.password };
+  if (typeof data.email !== 'string' || !isPasswordInput(data.password)) throw new BadRequestException('Укажите почту и пароль');
+  return { email: validateEmail(data.email), password: data.password };
 }
 
 function validateProfile(value: unknown): AccountInput {
   const credentials = validateLogin(value);
   const data = value as Record<string, unknown>;
-  if (typeof data.fullName !== 'string' || !data.fullName.trim() || data.fullName.trim().length > 255) throw new BadRequestException('Укажите ФИО');
   validatePassword(credentials.password);
-  return { ...credentials, fullName: data.fullName.trim() };
+  return { ...credentials, fullName: validateFullName(data.fullName) };
+}
+
+/** Validates the editable fields of the current user's profile. */
+export function validateProfileUpdate(value: unknown): ProfileInput {
+  if (!value || typeof value !== 'object' || Object.keys(value).some((key) => !['fullName', 'email', 'currentPassword'].includes(key))) {
+    throw new BadRequestException('Некорректные данные профиля');
+  }
+  const { fullName, email, currentPassword } = value as Record<string, unknown>;
+  if (currentPassword !== undefined && !isPasswordInput(currentPassword)) throw new BadRequestException('Некорректный пароль');
+  return { fullName: validateFullName(fullName), email: validateEmail(email), currentPassword };
+}
+
+function isPasswordInput(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 1 && value.length <= 128;
+}
+
+function validateEmail(value: unknown): string {
+  const email = typeof value === 'string' ? value.trim().toLowerCase() : '';
+  if (email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new BadRequestException('Некорректная почта');
+  return email;
+}
+
+function validateFullName(value: unknown): string {
+  const fullName = typeof value === 'string' ? value.trim() : '';
+  if (!fullName || fullName.length > 255) throw new BadRequestException('Укажите ФИО');
+  return fullName;
 }
 
 /** Validates account creation fields and rejects client-defined roles. */

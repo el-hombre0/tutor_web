@@ -69,6 +69,13 @@ interface RegistrationInput { email: string; password: string; fullName: string;
 interface LoginInput { email: string; password: string }
 type ActionResult = { kind: 'pending' | 'authenticated' } | { kind: 'error'; message: string };
 
+export interface PersonalProfile { fullName: string; email: string }
+interface ProfileUpdate extends PersonalProfile { currentPassword?: string }
+export type ProfileResult =
+  | { kind: 'profile'; profile: PersonalProfile }
+  | { kind: 'expired' }
+  | { kind: 'error'; message: string; field?: 'email' | 'currentPassword' };
+
 /** Submits an invitation-based registration to the API. */
 export async function registerAction(input: RegistrationInput): Promise<ActionResult> {
   const result = await requestAuth(apiUrl(), 'register', input, fetch);
@@ -93,6 +100,32 @@ export async function accountAction() {
   if (!await allowSessionAction()) return rejectedOrigin();
   const jar = await cookies();
   return requestAccount(apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens));
+}
+
+/** Reads or updates the profile using the current browser session. */
+export async function profileAction(update?: ProfileUpdate): Promise<ProfileResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  const jar = await cookies();
+  const options = update === undefined ? undefined : {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(update),
+  };
+  const result = await requestWithSession(
+    apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens), '/auth/me/profile', options,
+  );
+  if (result.kind !== 'response') return result;
+  const { response } = result;
+  if (response.status === 403) return { kind: 'error', field: 'currentPassword', message: 'Укажите верный текущий пароль.' };
+  if (response.status === 409) return { kind: 'error', field: 'email', message: 'Этот адрес уже используется.' };
+  if (response.status === 400) return { kind: 'error', message: 'Проверьте ФИО и электронную почту.' };
+  if (response.status === 429) return { kind: 'error', message: 'Слишком много попыток. Попробуйте через минуту.' };
+  if (response.ok) {
+    const data: unknown = await response.json().catch(() => null);
+    if (data && typeof data === 'object' && 'fullName' in data && typeof data.fullName === 'string'
+      && 'email' in data && typeof data.email === 'string') {
+      return { kind: 'profile', profile: { fullName: data.fullName, email: data.email } };
+    }
+  }
+  return { kind: 'error', message: update === undefined ? 'Не удалось загрузить профиль.' : 'Не удалось сохранить изменения.' };
 }
 
 /** Revokes the active browser session and expires its cookies. */

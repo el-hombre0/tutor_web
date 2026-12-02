@@ -135,11 +135,14 @@ describe('OpenAPI (e2e)', () => {
     expect(health.security).toBeUndefined();
     expect(register.security).toBeUndefined();
     expect(login.security).toBeUndefined();
-    for (const path of ['/users', '/users/{id}', '/users/{id}/roles/{role}', '/users/{id}/block', '/students', '/students/{id}']) {
+    for (const path of ['/auth/me/profile', '/users', '/users/{id}', '/users/{id}/roles/{role}', '/users/{id}/block', '/students', '/students/{id}']) {
       for (const operation of Object.values(paths[path])) {
         expect(operation).toMatchObject({ security: [{ bearer: [] }] });
       }
     }
+    expect(paths['/auth/me/profile'].put.requestBody.content['application/json'].schema).toMatchObject({
+      required: ['fullName', 'email'], properties: { currentPassword: { writeOnly: true } },
+    });
     expect(paths['/students'].get.responses[200].content['application/json'].schema.required).toEqual(['students', 'groups']);
     expect(paths['/students/{id}'].get.responses[200].content['application/json'].schema.required).toEqual(
       ['id', 'fullName', 'status', 'parents', 'tutors', 'groups'],

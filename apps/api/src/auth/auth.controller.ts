@@ -9,6 +9,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Put,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -18,6 +19,7 @@ import {
   ApiBody,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiInternalServerErrorResponse,
   ApiNoContentResponse,
   ApiNotFoundResponse,
@@ -29,7 +31,7 @@ import {
 } from '@nestjs/swagger';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { Public, type AuthenticatedRequest } from './access-token.guard.js';
-import { AuthService, type SessionTokens } from './auth.service.js';
+import { AuthService, type PersonalProfile, type SessionTokens } from './auth.service.js';
 
 @ApiTags('Auth')
 @ApiInternalServerErrorResponse({
@@ -39,6 +41,37 @@ import { AuthService, type SessionTokens } from './auth.service.js';
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
+
+  /** Returns the authenticated user's personal profile. */
+  @Get('me/profile')
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: "Get the authenticated user's personal profile" })
+  @ApiBearerAuth()
+  @ApiOkResponse(profileResponse())
+  @ApiUnauthorizedResponse({ description: 'An active access JWT is required.', schema: errorSchema(401) })
+  getOwnProfile(@Req() request: AuthenticatedRequest): Promise<PersonalProfile> {
+    return this.auth.getOwnProfile(request.auth.userId);
+  }
+
+  /** Updates the authenticated user's personal profile. */
+  @Put('me/profile')
+  @RateLimited()
+  @Header('Cache-Control', 'no-store')
+  @ApiOperation({ summary: "Update the authenticated user's name and login email" })
+  @ApiBearerAuth()
+  @ApiBody({ schema: {
+    type: 'object', additionalProperties: false, required: ['fullName', 'email'], properties: {
+      ...profileFields(), currentPassword: { ...passwordSchema(), description: 'Required only when the login email changes.' },
+    },
+  } })
+  @ApiOkResponse(profileResponse())
+  @ApiBadRequestResponse({ description: 'Invalid personal profile fields.', schema: errorSchema(400) })
+  @ApiUnauthorizedResponse({ description: 'An active access JWT is required.', schema: errorSchema(401) })
+  @ApiForbiddenResponse({ description: 'The current password is required or incorrect.', schema: errorSchema(403) })
+  @ApiConflictResponse({ description: 'Email address is already registered.', schema: errorSchema(409) })
+  updateOwnProfile(@Req() request: AuthenticatedRequest, @Body() body: unknown): Promise<PersonalProfile> {
+    return this.auth.updateOwnProfile(request.auth.userId, request.auth.sessionId, body);
+  }
 
   /** Returns the current user's code. */
   @Get('me/code')
@@ -217,6 +250,18 @@ function tokenResponse() {
         refreshToken: { type: 'string', description: 'Single-use credential valid for 30 days. Its prefix before the dot is the session ID.' },
       },
     },
+  };
+}
+
+function profileFields() {
+  return { fullName: { type: 'string', minLength: 1, maxLength: 255 }, email: emailSchema() };
+}
+
+function profileResponse() {
+  return {
+    description: 'The personal profile of the active account.',
+    headers: { 'Cache-Control': { schema: { type: 'string', enum: ['no-store'] } } },
+    schema: { type: 'object', required: ['fullName', 'email'], properties: profileFields() },
   };
 }
 
