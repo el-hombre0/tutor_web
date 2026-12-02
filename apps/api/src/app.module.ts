@@ -8,7 +8,9 @@ import { AppService } from './app.service.js';
 import { DatabaseHealth, PostgresHealth } from './database-health.js';
 
 @Module({
-  imports: [TypeOrmModule.forRootAsync({ useFactory: () => ({ ...databaseOptions(process.env), retryAttempts: 1 }) }), DatabaseModule, AuthModule],
+  imports: [TypeOrmModule.forRootAsync({
+    useFactory: () => ({ ...databaseOptions(process.env, process.argv.includes('--migrate')), retryAttempts: 1 }),
+  }), DatabaseModule, AuthModule],
   controllers: [AppController],
   providers: [AppService, { provide: DatabaseHealth, useClass: PostgresHealth }],
 })

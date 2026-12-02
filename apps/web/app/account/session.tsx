@@ -58,8 +58,9 @@ export function AccountSession() {
             <dt className="mb-2 text-sm font-semibold">Ваш код для привязки аккаунтов</dt>
             <dd className="break-all font-mono text-sm">{account.code}</dd>
           </dl>
-          {(account.canAccessUserRegistry || account.canAccessAudit) && (
-            <nav aria-label="Управление аккаунтами" className="flex flex-wrap gap-4 text-sm">
+          {(account.canAccessStudents || account.canAccessUserRegistry || account.canAccessAudit) && (
+            <nav aria-label="Разделы личного кабинета" className="flex flex-wrap gap-4 text-sm">
+              {account.canAccessStudents && <Link href="/account/students" className="underline underline-offset-4">Ученики</Link>}
               {account.canAccessUserRegistry && <Link href="/account/users" className="underline underline-offset-4">Управление пользователями</Link>}
               {account.canAccessAudit && <Link href="/account/audit" className="underline underline-offset-4">Журнал аудита</Link>}
             </nav>

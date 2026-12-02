@@ -38,6 +38,19 @@ pnpm dev:api
 
 Пользователи с отдельным разрешением `audit.read` могут открыть журнал в `/account/audit`. Выдача разрешения и новые операции описаны в [документации API](apps/api/README.md#журнал-аудита).
 
+## Тестовые профили
+
+Профили созданы в текущей локальной базе PostgreSQL. Используйте их на [странице входа](http://localhost:3000/login).
+
+| Роль | Почта | Пароль |
+| --- | --- | --- |
+| Ученик (`student`) | `test.student@example.test` | `T9a-ITCk_8IAcxLXsMj8ZRKF` |
+| Репетитор (`tutor`) | `test.tutor@example.test` | `T9a-n417fHE05yg4zD37WYUd` |
+| Родитель (`parent`) | `test.parent@example.test` | `T9a-xnO3vZoQMhGTpl7hFzP0` |
+| Техадминистратор (`tech_admin`) | `test.tech-admin@example.test` | `T9a-B4hmgdqt6R-LDM24ri6S` |
+
+Родитель и репетитор привязаны к тестовому ученику. Профили добавлены вручную в эту базу.
+
 ## Локальная база данных
 
 PostgreSQL 17 запускается отдельно от приложений через Docker Compose:
@@ -61,4 +74,4 @@ docker compose exec postgres pg_isready -U tutor -d tutor
 docker compose down
 ```
 
-`docker compose down -v` удаляет том и все локальные данные БД. API подключается к БД через TypeORM. Перед первым запуском примените миграцию: `pnpm build:api`, затем `pnpm --filter tutor-api migration:run`. Подробнее — в `apps/api/README.md`.
+`docker compose down -v` удаляет том и все локальные данные БД. Команда `pnpm dev:api` применяет ожидающие миграции PostgreSQL перед запуском API. Ручной запуск миграций описан в [документации API](apps/api/README.md#postgresql-и-модель-данных).

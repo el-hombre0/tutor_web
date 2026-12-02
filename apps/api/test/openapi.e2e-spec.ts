@@ -13,6 +13,8 @@ import { AccountWorkflows } from '../src/auth/account-workflows.js';
 import { AccountWorkflowsController } from '../src/auth/account-workflows.controller.js';
 import { DataSource } from 'typeorm';
 import { setupOpenApi } from '../src/openapi.js';
+import { StudentsController } from '../src/students/students.controller.js';
+import { StudentsService } from '../src/students/students.service.js';
 
 describe('OpenAPI (e2e)', () => {
   let app: INestApplication | undefined;
@@ -23,13 +25,14 @@ describe('OpenAPI (e2e)', () => {
 
   it('serves Swagger UI and documents the contracts for all API routes', async () => {
     const module = await Test.createTestingModule({
-      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController],
+      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController],
       providers: [
         { provide: AppService, useValue: {} },
         { provide: AuthService, useValue: {} },
         { provide: UsersService, useValue: {} },
         { provide: DataSource, useValue: {} },
         { provide: AccountWorkflows, useValue: {} },
+        { provide: StudentsService, useValue: {} },
       ],
     })
       .overrideGuard(ThrottlerGuard)
@@ -132,11 +135,15 @@ describe('OpenAPI (e2e)', () => {
     expect(health.security).toBeUndefined();
     expect(register.security).toBeUndefined();
     expect(login.security).toBeUndefined();
-    for (const path of ['/users', '/users/{id}', '/users/{id}/roles/{role}', '/users/{id}/block']) {
+    for (const path of ['/users', '/users/{id}', '/users/{id}/roles/{role}', '/users/{id}/block', '/students', '/students/{id}']) {
       for (const operation of Object.values(paths[path])) {
         expect(operation).toMatchObject({ security: [{ bearer: [] }] });
       }
     }
+    expect(paths['/students'].get.responses[200].content['application/json'].schema.required).toEqual(['students', 'groups']);
+    expect(paths['/students/{id}'].get.responses[200].content['application/json'].schema.required).toEqual(
+      ['id', 'fullName', 'status', 'parents', 'tutors', 'groups'],
+    );
     expect(paths['/audit'].head.security).toEqual([{ bearer: [] }]);
     expect(paths['/audit'].get.security).toEqual([{ bearer: [] }]);
     expect(paths['/registration-requests/{id}/approve'].post.security).toEqual([{ bearer: [] }]);

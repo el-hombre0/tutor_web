@@ -8,25 +8,34 @@ import { seedDemoData } from '../dist/database/seed.js';
 import { AuthService, ArgonPasswordHasher } from '../dist/auth/auth.service.js';
 import { checkAudit } from './audit.integration.mjs';
 import { checkUserManagement } from './users.integration.mjs';
+import { checkStudents } from './students.integration.mjs';
 import { JwtService } from '@nestjs/jwt';
 
-const options = databaseOptions({
+const env = {
   POSTGRES_HOST: process.env.PGHOST,
   POSTGRES_PORT: process.env.PGPORT,
   POSTGRES_USER: process.env.PGUSER,
   POSTGRES_PASSWORD: process.env.PGPASSWORD,
   POSTGRES_DB: process.env.PGDATABASE,
   ...process.env,
-});
+};
+const options = databaseOptions(env);
 const schema = `test_${randomUUID().replaceAll('-', '')}`;
 const admin = new Client({ host: options.host, port: options.port, user: options.username, password: options.password, database: options.database });
 await admin.connect();
 try {
   await admin.query(`CREATE SCHEMA "${schema}"`);
-  const dataSource = new DataSource({ ...options, schema, extra: { options: `-c search_path=${schema}` } });
+  const schemaOptions = { schema, extra: { options: `-c search_path=${schema}` } };
+  const legacySource = new DataSource({ ...options, ...schemaOptions, migrations: options.migrations.slice(0, 4) });
+  await legacySource.initialize();
+  try {
+    await legacySource.runMigrations();
+  } finally { await legacySource.destroy(); }
+
+  const dataSource = new DataSource({ ...databaseOptions(env, true), ...schemaOptions });
   await dataSource.initialize();
   try {
-    await dataSource.runMigrations();
+    assert.equal(await dataSource.showMigrations(), false);
     const roles = await dataSource.query('SELECT name FROM roles ORDER BY name');
     assert.deepEqual(roles.map((role) => role.name), ['admin', 'parent', 'student', 'tech_admin', 'tutor']);
     const users = await dataSource.query(`INSERT INTO users (email, password_hash, full_name) VALUES ('a@example.test', 'hash', 'Tutor'), ('b@example.test', 'hash', 'Tutor 2'), ('c@example.test', 'hash', 'Student') RETURNING id`);
@@ -116,6 +125,8 @@ try {
     await checkUserManagement(dataSource, auth, users);
     await dataSource.query("UPDATE users SET is_active=true WHERE email='new@example.test'");
     await checkAudit(dataSource, auth, group[0].id);
+    await checkStudents(dataSource, auth);
+    await dataSource.undoLastMigration();
     await dataSource.undoLastMigration();
     await dataSource.undoLastMigration();
     await assert.rejects(dataSource.undoLastMigration(), /Cannot revert/);

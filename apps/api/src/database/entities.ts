@@ -8,6 +8,7 @@ export interface User {
   fullName: string;
   isActive: boolean;
   blockedAt: Date | null;
+  studentArchivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
   deletedAt: Date | null;
@@ -60,6 +61,7 @@ export const UserEntity = new EntitySchema<User>({
     fullName: { name: 'full_name', type: 'varchar', length: 255 },
     isActive: { name: 'is_active', type: 'boolean', default: true },
     blockedAt: { name: 'blocked_at', type: 'timestamptz', nullable: true },
+    studentArchivedAt: { name: 'student_archived_at', type: 'timestamptz', nullable: true, select: false },
     createdAt: { name: 'created_at', type: 'timestamptz', createDate: true },
     updatedAt: { name: 'updated_at', type: 'timestamptz', updateDate: true },
     deletedAt: {

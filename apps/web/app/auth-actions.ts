@@ -36,6 +36,23 @@ export type AuditResult =
   | { kind: 'expired' | 'forbidden' }
   | { kind: 'error'; message: string };
 
+interface NamedStudentContact { id: string; fullName: string }
+interface StudentGroup { id: string; name: string }
+interface StudentSummary extends NamedStudentContact { status: 'active' | 'archived' }
+interface StudentCard extends StudentSummary {
+  parents: NamedStudentContact[];
+  tutors: NamedStudentContact[];
+  groups: StudentGroup[];
+}
+type StudentCommand =
+  | { type: 'list'; q?: string; groupId?: string; status?: string }
+  | { type: 'get'; id: string };
+export type StudentResult =
+  | { kind: 'list'; students: StudentSummary[]; groups: StudentGroup[] }
+  | { kind: 'card'; student: StudentCard }
+  | { kind: 'expired' | 'forbidden' }
+  | { kind: 'error'; message: string };
+
 type UserCommand =
   | { type: 'list' }
   | { type: 'get' | 'block' | 'unblock'; id: string }
@@ -130,6 +147,39 @@ export async function auditAction(beforeId?: string): Promise<AuditResult> {
   if (result.response.status === 403) return { kind: 'forbidden' };
   if (result.response.ok) return { kind: 'page', page: await result.response.json() };
   return { kind: 'error', message: 'Не удалось загрузить журнал аудита.' };
+}
+
+/** Loads the pupil directory or one card with the current session. */
+export async function studentsAction(command: StudentCommand): Promise<StudentResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  const invalid = { kind: 'error', message: 'Проверьте параметры запроса.' } as const;
+  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  let path: string;
+  if (command?.type === 'get' && typeof command.id === 'string' && uuid.test(command.id)) {
+    path = `/students/${command.id}`;
+  } else if (command?.type === 'list') {
+    const { q = '', groupId = '', status = 'active' } = command;
+    if (typeof q !== 'string' || q.length > 255 || typeof groupId !== 'string' || (groupId && !uuid.test(groupId))
+      || !['active', 'archived', 'all'].includes(status)) return invalid;
+    const query = new URLSearchParams({ q, status });
+    if (groupId) query.set('groupId', groupId);
+    path = `/students?${query}`;
+  } else return invalid;
+
+  const jar = await cookies();
+  const result = await requestWithSession(apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens), path);
+  if (result.kind !== 'response') return result;
+  if (result.response.status === 403) return { kind: 'forbidden' };
+  if (result.response.status === 404) return { kind: 'error', message: 'Карточка ученика не найдена.' };
+  if (result.response.status === 400) return invalid;
+  if (result.response.ok) {
+    if (command.type === 'list') {
+      const { students, groups } = await result.response.json();
+      return { kind: 'list', students, groups };
+    }
+    return { kind: 'card', student: await result.response.json() };
+  }
+  return { kind: 'error', message: 'Не удалось загрузить данные об учениках.' };
 }
 
 function registryRequest(command: UserCommand): { path: string; options?: RequestInit } | undefined {
