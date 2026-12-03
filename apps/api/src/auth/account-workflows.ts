@@ -4,7 +4,7 @@ import {
 import { createHash, randomBytes } from 'node:crypto';
 import { DataSource } from 'typeorm';
 import { auditMutation, recordAudit, revokeAccountSessions } from '../audit/audit.js';
-import { activeRoles, lockAccounts } from './account-access.js';
+import { activeRoles, assertMemberRole, lockAccounts } from './account-access.js';
 import { ArgonPasswordHasher, type PasswordHasher } from './auth.service.js';
 import { validatePassword } from './validation.js';
 
@@ -234,14 +234,6 @@ async function insertDirectRelationship(db: Queries, kind: DirectRelationship, o
     [ownerId, studentId],
   );
   return created.length > 0;
-}
-
-async function assertMemberRole(db: Queries, userId: string, role: DirectRelationship | 'student') {
-  const roles = await activeRoles(db, userId).catch((error: unknown) => {
-    if (error instanceof UnauthorizedException) throw new BadRequestException('Участник должен быть активен');
-    throw error;
-  });
-  if (!roles.includes(role)) throw new BadRequestException('Недопустимая роль участника');
 }
 
 function registrationSelect() {

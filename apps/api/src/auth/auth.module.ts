@@ -13,10 +13,12 @@ import { UsersController } from '../users/users.controller.js';
 import { UsersService } from '../users/users.service.js';
 import { StudentsController } from '../students/students.controller.js';
 import { StudentsService } from '../students/students.service.js';
+import { GroupsController } from '../groups/groups.controller.js';
+import { GroupsService } from '../groups/groups.service.js';
 
 @Module({
   imports: [JwtModule.register({}), ThrottlerModule.forRoot([{ ttl: 60000, limit: 50 }])],
-  controllers: [AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController],
-  providers: [AuthService, ArgonPasswordHasher, UsersService, AccountWorkflows, StudentsService, { provide: APP_GUARD, useClass: AccessTokenGuard }],
+  controllers: [AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController, GroupsController],
+  providers: [AuthService, ArgonPasswordHasher, UsersService, AccountWorkflows, StudentsService, GroupsService, { provide: APP_GUARD, useClass: AccessTokenGuard }],
 })
 export class AuthModule {}

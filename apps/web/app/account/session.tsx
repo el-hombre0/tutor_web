@@ -61,6 +61,7 @@ export function AccountSession() {
           <nav aria-label="Разделы личного кабинета" className="flex flex-wrap gap-4 text-sm">
             <Link href="/account/profile" className="underline underline-offset-4">Мой профиль</Link>
             {account.canAccessStudents && <Link href="/account/students" className="underline underline-offset-4">Ученики</Link>}
+            {account.canAccessGroups && <Link href="/account/groups" className="underline underline-offset-4">Группы</Link>}
             {account.canReviewRegistrations && <Link href="/account/registrations" className="underline underline-offset-4">Заявки на регистрацию</Link>}
             {account.canAccessUserRegistry && <Link href="/account/users" className="underline underline-offset-4">Управление пользователями</Link>}
             {account.canAccessAudit && <Link href="/account/audit" className="underline underline-offset-4">Журнал аудита</Link>}

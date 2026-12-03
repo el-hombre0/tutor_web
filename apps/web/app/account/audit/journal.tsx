@@ -113,6 +113,9 @@ function actionLabel(action: string) {
     'registration.rejected': 'Отклонение заявки',
     'relationship.added': 'Добавление связи',
     'relationship.removed': 'Удаление связи',
+    'class.created': 'Создание группы',
+    'class.renamed': 'Переименование группы',
+    'class.deleted': 'Удаление группы',
     'role.assigned': 'Назначение роли',
     'role.removed': 'Снятие роли',
     'password.recovery_issued': 'Выдача токена восстановления',
@@ -129,7 +132,7 @@ function objectLabel(objectType: string) {
   const labels: Record<string, string> = {
     user: 'Учётная запись', registration_request: 'Заявка', session: 'Сессия',
     parent_student: 'Родитель и ученик', tutor_student: 'Репетитор и ученик',
-    class_student: 'Класс и ученик', class_tutor: 'Класс и репетитор',
+    class: 'Группа', class_student: 'Класс и ученик', class_tutor: 'Класс и репетитор',
   };
   return labels[objectType] ?? objectType;
 }

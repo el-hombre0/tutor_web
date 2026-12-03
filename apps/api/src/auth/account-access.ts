@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import type { DataSource } from 'typeorm';
 
 /** Locks live or inactive account records in a consistent order before mutations. */
@@ -19,4 +19,15 @@ export async function activeRoles(db: Pick<DataSource, 'query'>, userId: string)
   );
   if (!user) throw new UnauthorizedException();
   return user.roles;
+}
+
+/** Requires an active member account with the requested role. */
+export async function assertMemberRole(
+  db: Pick<DataSource, 'query'>, userId: string, role: 'parent' | 'tutor' | 'student',
+): Promise<void> {
+  const roles = await activeRoles(db, userId).catch((error: unknown) => {
+    if (error instanceof UnauthorizedException) throw new BadRequestException('Участник должен быть активен');
+    throw error;
+  });
+  if (!roles.includes(role)) throw new BadRequestException('Недопустимая роль участника');
 }

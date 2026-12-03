@@ -56,6 +56,30 @@ export type StudentResult =
   | { kind: 'expired' | 'forbidden' }
   | { kind: 'error'; message: string };
 
+export interface GroupDirectory {
+  groups: StudentGroup[];
+  canCreate: boolean;
+  canAssignTutors: boolean;
+  tutorCandidates: NamedStudentContact[];
+}
+export interface GroupCard extends StudentGroup {
+  tutors: NamedStudentContact[];
+  students: NamedStudentContact[];
+  studentCandidates: NamedStudentContact[];
+  canManage: boolean;
+}
+type GroupCommand =
+  | { type: 'list' }
+  | { type: 'get' | 'delete'; id: string }
+  | { type: 'create'; name: string; tutorId?: string }
+  | { type: 'rename'; id: string; name: string }
+  | { type: 'add-member' | 'remove-member'; id: string; members: 'students' | 'tutors'; memberId: string };
+export type GroupResult =
+  | { kind: 'list'; directory: GroupDirectory }
+  | { kind: 'card'; group: GroupCard }
+  | { kind: 'created'; id: string }
+  | WorkflowResult;
+
 type RelationshipCommand =
   | { type: 'add-link' | 'remove-link'; owners: 'parents' | 'tutors'; ownerId: string; studentId: string }
   | { type: 'add-to-group'; groupId: string; studentId: string };
@@ -251,6 +275,48 @@ export async function relationshipsAction(command: RelationshipCommand): Promise
   return { kind: 'error', message: 'Некорректные данные связи.' };
 }
 
+/** Reads groups or sends a group and roster change through the active session. */
+export async function groupsAction(command: GroupCommand): Promise<GroupResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  if (!command || typeof command !== 'object') return { kind: 'error', message: 'Некорректные данные группы.' };
+  if (command.type === 'list') {
+    const result = await workflowRequest('/classes', 'GET');
+    if (result.kind === 'response' && result.response.ok) return { kind: 'list', directory: await result.response.json() };
+    return workflowResult(result);
+  }
+  if (command.type === 'create' || command.type === 'rename') {
+    const name = typeof command.name === 'string' ? command.name.trim() : '';
+    if (!name || name.length > 255 || name.includes('\0')) return { kind: 'error', message: 'Укажите название группы.' };
+    if (command.type === 'create' && (command.tutorId === undefined || isUuid(command.tutorId))) {
+      const result = await workflowRequest('/classes', 'POST', { name, tutorId: command.tutorId });
+      if (result.kind === 'response' && result.response.status === 201) {
+        const { id } = await result.response.json();
+        return { kind: 'created', id };
+      }
+      return workflowResult(result);
+    }
+    if (command.type === 'rename' && isUuid(command.id)) {
+      return workflowResult(await workflowRequest(`/classes/${command.id}`, 'PATCH', { name }));
+    }
+  }
+  if ('id' in command && isUuid(command.id)) {
+    const path = `/classes/${command.id}`;
+    if (command.type === 'get') {
+      const result = await workflowRequest(path, 'GET');
+      if (result.kind === 'response' && result.response.ok) return { kind: 'card', group: await result.response.json() };
+      return workflowResult(result);
+    }
+    if (command.type === 'delete') return workflowResult(await workflowRequest(path, 'DELETE'));
+    if ((command.type === 'add-member' || command.type === 'remove-member') && isUuid(command.memberId)
+      && (command.members === 'students' || command.members === 'tutors')) {
+      return workflowResult(await workflowRequest(
+        `${path}/${command.members}/${command.memberId}`, command.type === 'add-member' ? 'PUT' : 'DELETE',
+      ));
+    }
+  }
+  return { kind: 'error', message: 'Некорректные данные группы.' };
+}
+
 /** Reads the registration queue or submits a decision with the active session. */
 export async function registrationRequestsAction(command: RegistrationCommand): Promise<RegistrationResult> {
   if (!await allowSessionAction()) return rejectedOrigin();
@@ -268,9 +334,10 @@ export async function registrationRequestsAction(command: RegistrationCommand): 
   return { kind: 'error', message: 'Некорректная заявка.' };
 }
 
-async function workflowRequest(path: string, method: 'GET' | 'PUT' | 'DELETE' | 'POST') {
+async function workflowRequest(path: string, method: 'GET' | 'PUT' | 'DELETE' | 'POST' | 'PATCH', body?: object) {
   const jar = await cookies();
-  return requestWithSession(apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens), path, { method });
+  const options = body ? { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : { method };
+  return requestWithSession(apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens), path, options);
 }
 
 function workflowResult(result: Awaited<ReturnType<typeof workflowRequest>>): WorkflowResult {

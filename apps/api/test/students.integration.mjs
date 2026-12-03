@@ -11,6 +11,8 @@ import { AccountWorkflowsController } from '../dist/auth/account-workflows.contr
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { StudentsController } from '../dist/students/students.controller.js';
 import { StudentsService } from '../dist/students/students.service.js';
+import { GroupsController } from '../dist/groups/groups.controller.js';
+import { GroupsService } from '../dist/groups/groups.service.js';
 
 /** Checks the pupil directory against migrated PostgreSQL and real sessions. */
 export async function checkStudents(db, auth) {
@@ -42,8 +44,8 @@ export async function checkStudents(db, auth) {
   await db.query('INSERT INTO tutor_students (tutor_id, student_id) VALUES ($1,$2),($1,$3),($4,$5),($4,$2)', [tutor.id, direct.id, both.id, other.id, foreign.id]);
   await db.query('INSERT INTO parent_students (parent_id, student_id) VALUES ($1,$2),($1,$3),($4,$2)', [parent.id, direct.id, groupOnly.id, otherParent.id]);
   const app = (await Test.createTestingModule({
-    controllers: [StudentsController, AccountWorkflowsController],
-    providers: [StudentsService, { provide: DataSource, useValue: db },
+    controllers: [StudentsController, GroupsController, AccountWorkflowsController],
+    providers: [StudentsService, GroupsService, { provide: DataSource, useValue: db },
       { provide: AccountWorkflows, useValue: new AccountWorkflows(db, hasher) },
       { provide: AuthService, useValue: auth }, { provide: APP_GUARD, useClass: AccessTokenGuard }],
   }).overrideGuard(ThrottlerGuard).useValue({ canActivate: () => true }).compile()).createNestApplication();
@@ -148,6 +150,83 @@ export async function checkStudents(db, auth) {
     await api.put(targetGroup).set(tutorHeaders).expect(403);
     await api.put(tutorLink).set(adminHeaders).expect(204);
     await api.put(targetGroup).set(tutorHeaders).expect(204);
+
+    await api.head('/classes').set(techHeaders).expect(403);
+    await api.head('/classes').set(parentHeaders).expect(200);
+    assert.deepEqual((await api.get('/classes').set(tutorHeaders).expect(200)).body.groups.map(({ id }) => id), [group.id, emptyGroup.id]);
+    await api.get('/classes/' + hiddenGroup.id).set(tutorHeaders).expect(403);
+    const activeRoster = (await api.get('/classes/' + group.id).set(tutorHeaders).expect(200)).body;
+    assert.deepEqual(activeRoster.students.map(({ id }) => id), [both.id]);
+    await api.post('/classes').set(parentHeaders).send({ name: 'Группа' }).expect(403);
+    await api.post('/classes').set(tutorHeaders).send({ name: 'Группа', tutorId: other.id }).expect(403);
+    await api.post('/classes').set(tutorHeaders).send({ name: ' ' }).expect(400);
+    await api.post('/classes').set(adminHeaders).send({ name: 'Без преподавателя' }).expect(400);
+    await api.post('/classes').set(adminHeaders).send({ name: 'Неверная роль', tutorId: direct.id }).expect(400);
+    assert.ok((await api.get('/classes').set(adminHeaders).expect(200)).body.tutorCandidates.some(({ id }) => id === other.id));
+
+    const { body: created } = await api.post('/classes').set(tutorHeaders).send({ name: ' Новая группа ' }).expect(201);
+    const path = '/classes/' + created.id;
+    assert.equal(created.name, 'Новая группа');
+    let details = (await api.get(path).set(tutorHeaders).expect(200)).body;
+    assert.deepEqual(details.tutors, [{ id: tutor.id, fullName: 'Tutor' }]);
+    assert.deepEqual(details.students, []);
+    assert.equal(details.canManage, true);
+    assert.ok(details.studentCandidates.some(({ id }) => id === direct.id));
+    assert.ok(details.studentCandidates.every(({ id }) => id !== groupOnly.id && id !== foreign.id));
+    await api.get('/classes/' + randomUUID()).set(tutorHeaders).expect(404);
+    await api.patch('/classes/' + hiddenGroup.id).set(tutorHeaders).send({ name: 'Чужое имя' }).expect(403);
+    await api.delete('/classes/' + hiddenGroup.id).set(tutorHeaders).expect(403);
+    await api.put(`/classes/${hiddenGroup.id}/students/${direct.id}`).set(tutorHeaders).expect(403);
+    await api.put(`${path}/students/${foreign.id}`).set(tutorHeaders).expect(403);
+    await api.put(`${path}/tutors/${other.id}`).set(tutorHeaders).expect(403);
+    await api.patch(path).set(tutorHeaders).send({ name: 'Переименована' }).expect(204);
+    await api.put(`${path}/students/${direct.id}`).set(tutorHeaders).expect(204);
+    details = (await api.get(path).set(tutorHeaders).expect(200)).body;
+    assert.equal(details.name, 'Переименована');
+    assert.deepEqual(details.students.map(({ id }) => id), [direct.id]);
+    assert.ok(details.studentCandidates.every(({ id }) => id !== direct.id));
+    const studentHeaders = await bearer(direct);
+    for (const headers of [studentHeaders, parentHeaders]) {
+      assert.ok((await api.get('/classes').set(headers).expect(200)).body.groups.some(({ id }) => id === created.id));
+      const readOnly = (await api.get(path).set(headers).expect(200)).body;
+      assert.deepEqual(readOnly.tutors, details.tutors);
+      assert.deepEqual(readOnly.students, []);
+      assert.deepEqual(readOnly.studentCandidates, []);
+      assert.equal(readOnly.canManage, false);
+      await api.get('/classes/' + emptyGroup.id).set(headers).expect(403);
+    }
+    await api.delete(`${path}/students/${direct.id}`).set(tutorHeaders).expect(204);
+    await api.get(path).set(studentHeaders).expect(403);
+    await api.get('/students/' + direct.id).set(tutorHeaders).expect(200);
+    await api.delete(path).set(tutorHeaders).expect(204);
+    await api.get(path).set(adminHeaders).expect(404);
+
+    const adminGroup = (await api.post('/classes').set(adminHeaders).send({ name: 'Общая', tutorId: other.id }).expect(201)).body;
+    const adminPath = '/classes/' + adminGroup.id;
+    await api.put(`${adminPath}/tutors/${tutor.id}`).set(adminHeaders).expect(204);
+    await api.put(`${adminPath}/students/${foreign.id}`).set(adminHeaders).expect(204);
+    await api.delete(`${adminPath}/tutors/${tutor.id}`).set(adminHeaders).expect(204);
+    await api.get(adminPath).set(tutorHeaders).expect(403);
+    await api.put(`${adminPath}/tutors/${tutor.id}`).set(adminHeaders).expect(204);
+    assert.equal((await api.get(adminPath).set(adminHeaders).expect(200)).body.tutors.length, 2);
+    await api.get('/students/' + foreign.id).set(tutorHeaders).expect(200);
+    await api.delete(`${adminPath}/students/${foreign.id}`).set(tutorHeaders).expect(204);
+    await api.get('/students/' + foreign.id).set(tutorHeaders).expect(403);
+    await api.put(`${adminPath}/students/${foreign.id}`).set(adminHeaders).expect(204);
+    await api.delete(`${adminPath}/students/${foreign.id}`).set(adminHeaders).expect(204);
+    await api.put(`${adminPath}/students/${foreign.id}`).set(adminHeaders).expect(204);
+    await api.put(`${adminPath}/students/${direct.id}`).set(adminHeaders).expect(204);
+    await api.patch(adminPath).set(adminHeaders).send({ name: 'Общая группа' }).expect(204);
+    await api.delete(adminPath).set(adminHeaders).expect(204);
+    await api.get(adminPath).set(tutorHeaders).expect(404);
+    await api.get(adminPath).set(studentHeaders).expect(404);
+    assert.ok((await api.get('/classes').set(parentHeaders).expect(200)).body.groups.every(({ id }) => id !== adminGroup.id));
+    await api.get('/students/' + foreign.id).set(tutorHeaders).expect(403);
+    await api.get('/students/' + foreign.id).set(await bearer(other)).expect(200);
+    const preserved = (await api.get('/students/' + direct.id).set(tutorHeaders).expect(200)).body;
+    assert.deepEqual(preserved.tutors, directCard.tutors);
+    assert.ok(preserved.groups.every(({ id }) => id !== adminGroup.id));
+    await api.get('/students/' + direct.id).set(parentHeaders).expect(200);
   } finally {
     await app.close();
   }

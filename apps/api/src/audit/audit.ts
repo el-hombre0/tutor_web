@@ -5,6 +5,7 @@ type AuditAction =
   | 'account.bootstrap' | 'account.tutor_created' | 'account.blocked' | 'account.unblocked'
   | 'registration.approved' | 'registration.rejected'
   | 'relationship.added' | 'relationship.removed'
+  | 'class.created' | 'class.renamed' | 'class.deleted'
   | 'role.assigned' | 'role.removed'
   | 'password.recovery_issued' | 'password.recovered'
   | 'session.revoked' | 'audit.read_granted' | 'audit.read_revoked' | 'profile.updated';
@@ -15,7 +16,7 @@ export interface AuditEvent {
   actorId?: string;
   source?: 'deployment';
   action: AuditAction;
-  objectType: 'user' | 'registration_request' | 'session' | 'parent_student' | 'tutor_student' | 'class_student' | 'class_tutor';
+  objectType: 'user' | 'registration_request' | 'session' | 'parent_student' | 'tutor_student' | 'class' | 'class_student' | 'class_tutor';
   objectId?: string;
   relatedId?: string;
   role?: 'admin' | 'tech_admin' | 'tutor' | 'student' | 'parent';
