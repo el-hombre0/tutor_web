@@ -6,6 +6,7 @@ import { studentsAction, type StudentResult } from '@/app/auth-actions';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { withSessionLock } from '@/lib/session-lock';
+import { StudentRelationships } from './relationships';
 
 type Command = Parameters<typeof studentsAction>[0];
 
@@ -19,19 +20,6 @@ async function load(command: Command): Promise<StudentResult> {
 
 function statusLabel(status: 'active' | 'archived') {
   return status === 'active' ? 'Активна' : 'В архиве';
-}
-
-function RelationshipList({ title, items }: { title: string; items: { id: string; label: string }[] }) {
-  return (
-    <div>
-      <dt className="text-sm font-semibold">{title}</dt>
-      <dd className="mt-1 text-sm">
-        {items.length > 0
-          ? <ul className="space-y-1">{items.map(({ id, label }) => <li key={id}>{label}</li>)}</ul>
-          : '—'}
-      </dd>
-    </div>
-  );
 }
 
 /** Searches the visible directory and loads the requested card. */
@@ -132,10 +120,11 @@ export function StudentDirectory() {
                 <dt className="text-sm font-semibold">Учебный статус</dt>
                 <dd className="mt-1 text-sm">{statusLabel(card.student.status)}</dd>
               </div>
-              <RelationshipList title="Родители" items={card.student.parents.map(({ id, fullName }) => ({ id, label: fullName }))} />
-              <RelationshipList title="Репетиторы по прямой связи" items={card.student.tutors.map(({ id, fullName }) => ({ id, label: fullName }))} />
-              <RelationshipList title="Группы" items={card.student.groups.map(({ id, name }) => ({ id, label: name }))} />
             </dl>
+            <StudentRelationships key={card.student.id} student={card.student} onRefresh={async (id) => {
+              const next = await load({ type: 'get', id });
+              setCard((current) => current?.kind === 'card' && current.student.id === id ? next : current);
+            }} onExpired={() => setCard({ kind: 'expired' })} />
           </section>
         )}
       </div>

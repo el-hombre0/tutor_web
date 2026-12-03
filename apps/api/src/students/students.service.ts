@@ -5,11 +5,15 @@ import { activeRoles } from '../auth/account-access.js';
 type StudentStatus = 'active' | 'archived';
 interface NamedAccount { id: string; fullName: string }
 interface NamedGroup { id: string; name: string }
+interface GroupTutor extends NamedAccount { groups: NamedGroup[] }
 interface StudentSummary extends NamedAccount { status: StudentStatus }
 export interface StudentCard extends StudentSummary {
   parents: NamedAccount[];
   tutors: NamedAccount[];
+  groupTutors: GroupTutor[];
   groups: NamedGroup[];
+  addableGroups: NamedGroup[];
+  canManageRelationships: boolean;
 }
 export interface StudentDirectory { students: StudentSummary[]; groups: NamedGroup[] }
 export interface StudentFilters { q: string; status: StudentStatus | 'all'; groupId?: string }
@@ -69,9 +73,28 @@ export class StudentsService {
           WHERE ts.student_id = s.id AND (s.full_access OR s.as_parent OR (s.as_tutor AND ts.tutor_id = $1))
         ), '[]') AS tutors,
         COALESCE((
+          SELECT jsonb_agg(to_jsonb(t) ORDER BY t."fullName", t.id) FROM (
+            SELECT u.id, u.full_name AS "fullName",
+              jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) ORDER BY g.name, g.id) AS groups
+            FROM visible_groups g
+            JOIN class_tutors ct ON ct.class_id = g.id
+            JOIN users u ON u.id = ct.tutor_id AND u.deleted_at IS NULL
+            WHERE g.student_id = s.id
+            GROUP BY u.id
+          ) t
+        ), '[]') AS "groupTutors",
+        COALESCE((
           SELECT jsonb_agg(jsonb_build_object('id', g.id, 'name', g.name) ORDER BY g.name, g.id)
           FROM visible_groups g WHERE g.student_id = s.id
-        ), '[]') AS groups
+        ), '[]') AS groups,
+        COALESCE((
+          SELECT jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name) ORDER BY c.name, c.id)
+          FROM classes c
+          WHERE s.status = 'active' AND s.eligible AND c.deleted_at IS NULL
+            AND ('admin' = ANY($2) OR (s.as_direct_tutor AND c.id IN (SELECT id FROM tutor_groups)))
+            AND NOT EXISTS (SELECT 1 FROM class_students cs WHERE cs.student_id = s.id AND cs.class_id = c.id)
+        ), '[]') AS "addableGroups",
+        ('admin' = ANY($2)) AS "canManageRelationships"
       FROM student_scope s`,
       [actorId, roles, id],
     );
@@ -88,21 +111,23 @@ export class StudentsService {
       WHERE ct.tutor_id = $1 AND 'tutor' = ANY($2::text[])
     ),
     student_scope AS (
-      SELECT u.id, u.full_name AS "fullName",
+      SELECT u.id, u.full_name AS "fullName", (u.is_active AND u.blocked_at IS NULL) AS eligible,
         CASE WHEN u.student_archived_at IS NULL THEN 'active' ELSE 'archived' END AS status,
         ('admin' = ANY($2) OR ('student' = ANY($2) AND u.id = $1)) AS full_access,
         ('parent' = ANY($2) AND EXISTS (
           SELECT 1 FROM parent_students ps WHERE ps.student_id = u.id AND ps.parent_id = $1
         )) AS as_parent,
-        ('tutor' = ANY($2) AND (
-          EXISTS (SELECT 1 FROM tutor_students ts WHERE ts.student_id = u.id AND ts.tutor_id = $1)
-          OR EXISTS (
+        direct.as_direct_tutor,
+        (direct.as_direct_tutor OR ('tutor' = ANY($2) AND EXISTS (
             SELECT 1 FROM class_students cs JOIN tutor_groups tg ON tg.id = cs.class_id WHERE cs.student_id = u.id
           )
         )) AS as_tutor
       FROM users u
       JOIN user_roles ur ON ur.user_id = u.id
       JOIN roles r ON r.id = ur.role_id AND r.name = 'student'
+      CROSS JOIN LATERAL (SELECT ('tutor' = ANY($2) AND EXISTS (
+        SELECT 1 FROM tutor_students ts WHERE ts.student_id = u.id AND ts.tutor_id = $1
+      )) AS as_direct_tutor) direct
       WHERE u.deleted_at IS NULL AND ($3::uuid IS NULL OR u.id = $3)
         AND NOT EXISTS (
           SELECT 1 FROM registration_requests rr WHERE rr.user_id = u.id AND rr.status <> 'approved'

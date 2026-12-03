@@ -1,8 +1,8 @@
 import {
-  Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, ParseEnumPipe, ParseUUIDPipe, Post, Put, Req, UseGuards,
+  Body, Controller, Delete, Get, Head, Header, HttpCode, Inject, Param, ParseEnumPipe, ParseUUIDPipe, Post, Put, Req, UseGuards,
 } from '@nestjs/common';
 import {
-  ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiNoContentResponse, ApiOkResponse, ApiParam, ApiTags,
+  ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiParam, ApiTags,
 } from '@nestjs/swagger';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { Public, type AuthenticatedRequest } from './access-token.guard.js';
@@ -12,7 +12,16 @@ import { AccountWorkflows, type RegistrationRequest } from './account-workflows.
 @Controller()
 export class AccountWorkflowsController {
   constructor(@Inject(AccountWorkflows) private readonly workflows: Pick<AccountWorkflows,
-    'listRegistrations' | 'reviewRegistration' | 'removeRelationship' | 'setClassMember' | 'issueRecovery' | 'recoverPassword'>) {}
+    'assertRegistrationAccess' | 'listRegistrations' | 'reviewRegistration' | 'addRelationship' | 'removeRelationship' | 'setClassMember' | 'issueRecovery' | 'recoverPassword'>) {}
+
+  /** Checks whether the session can open the registration queue. */
+  @Head('registration-requests')
+  @Header('Cache-Control', 'no-store')
+  @ApiBearerAuth()
+  @ApiOkResponse({ description: 'The current account can open the registration queue.' })
+  async checkRegistrationAccess(@Req() request: AuthenticatedRequest): Promise<void> {
+    await this.workflows.assertRegistrationAccess(request.auth.userId);
+  }
 
   /** Lists the registration requests visible to the authenticated user. */
   @Get('registration-requests')
@@ -39,6 +48,24 @@ export class AccountWorkflowsController {
   @ApiNoContentResponse()
   reject(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.workflows.reviewRegistration(request.auth.userId, id, 'reject');
+  }
+
+  /** Creates a direct relationship between active accounts as an administrator. */
+  @Put('relationships/:owners/:ownerId/students/:studentId')
+  @HttpCode(204)
+  @ApiBearerAuth()
+  @ApiParam({ name: 'owners', enum: ['parents', 'tutors'] })
+  @ApiNoContentResponse({ description: 'The direct relationship exists.' })
+  @ApiBadRequestResponse({ description: 'Invalid accounts, roles or identifiers.' })
+  @ApiForbiddenResponse({ description: 'An administrator is required.' })
+  @ApiNotFoundResponse({ description: 'One of the accounts does not exist.' })
+  link(
+    @Req() request: AuthenticatedRequest,
+    @Param('owners', new ParseEnumPipe({ parents: 'parents', tutors: 'tutors' })) owners: 'parents' | 'tutors',
+    @Param('ownerId', ParseUUIDPipe) ownerId: string,
+    @Param('studentId', ParseUUIDPipe) studentId: string,
+  ) {
+    return this.workflows.addRelationship(request.auth.userId, owners === 'parents' ? 'parent' : 'tutor', ownerId, studentId);
   }
 
   /** Removes a direct parent or tutor relationship to a student. */

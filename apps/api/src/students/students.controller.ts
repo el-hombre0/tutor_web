@@ -58,12 +58,18 @@ export class StudentsController {
   @Header('Cache-Control', 'no-store')
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiOkResponse({ schema: {
-    type: 'object', required: ['id', 'fullName', 'status', 'parents', 'tutors', 'groups'],
+    type: 'object', required: ['id', 'fullName', 'status', 'parents', 'tutors', 'groupTutors', 'groups', 'addableGroups', 'canManageRelationships'],
     properties: {
       ...summarySchema().properties,
       parents: { type: 'array', items: namedSchema('fullName') },
       tutors: { type: 'array', items: namedSchema('fullName') },
+      groupTutors: { type: 'array', items: {
+        type: 'object', required: ['id', 'fullName', 'groups'],
+        properties: { ...namedSchema('fullName').properties, groups: { type: 'array', items: namedSchema('name') } },
+      } },
       groups: { type: 'array', items: namedSchema('name') },
+      addableGroups: { type: 'array', items: namedSchema('name') },
+      canManageRelationships: { type: 'boolean' },
     },
   } })
   @ApiBadRequestResponse({ description: 'Invalid pupil ID.' })

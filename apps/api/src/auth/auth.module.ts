@@ -15,7 +15,7 @@ import { StudentsController } from '../students/students.controller.js';
 import { StudentsService } from '../students/students.service.js';
 
 @Module({
-  imports: [JwtModule.register({}), ThrottlerModule.forRoot([{ ttl: 60000, limit: 5 }])],
+  imports: [JwtModule.register({}), ThrottlerModule.forRoot([{ ttl: 60000, limit: 50 }])],
   controllers: [AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController],
   providers: [AuthService, ArgonPasswordHasher, UsersService, AccountWorkflows, StudentsService, { provide: APP_GUARD, useClass: AccessTokenGuard }],
 })

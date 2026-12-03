@@ -31,8 +31,7 @@ export class AccountWorkflows {
 
   /** Lists requests visible to the original code owner or a current administrator. */
   async listRegistrations(actorId: string): Promise<RegistrationRequest[]> {
-    const roles = await activeRoles(this.db, actorId);
-    if (!roles.some((role) => ['admin', 'tutor', 'student'].includes(role))) throw new ForbiddenException();
+    const roles = await this.assertRegistrationAccess(actorId);
     return this.db.query(
       registrationSelect() + `
        WHERE $2 OR (rr.owner_id = $1 AND
@@ -40,6 +39,13 @@ export class AccountWorkflows {
        ORDER BY rr.created_at DESC, rr.id DESC`,
       [actorId, roles.includes('admin'), roles.includes('tutor'), roles.includes('student')],
     );
+  }
+
+  /** Checks whether the active account can review registration requests. */
+  async assertRegistrationAccess(actorId: string): Promise<string[]> {
+    const roles = await activeRoles(this.db, actorId);
+    if (!roles.some((role) => ['admin', 'tutor', 'student'].includes(role))) throw new ForbiddenException();
+    return roles;
   }
 
   /** Reviews a request, creating the original owner's relationship on approval. */
@@ -65,14 +71,10 @@ export class AccountWorkflows {
         const parentRequest = request.role === 'parent';
         const owner = parentRequest ? request.userId : request.ownerId;
         const student = parentRequest ? request.ownerId : request.userId;
-        const table = parentRequest ? 'parent_students' : 'tutor_students';
-        const column = parentRequest ? 'parent_id' : 'tutor_id';
-        const created: unknown[] = await tx.query(
-          `INSERT INTO ${table} (${column}, student_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1`,
-          [owner, student],
-        );
+        const kind = parentRequest ? 'parent' : 'tutor';
+        const created = await insertDirectRelationship(tx, kind, owner, student);
         await tx.query('UPDATE users SET is_active = true, updated_at = now() WHERE id = $1', [request.userId]);
-        if (created.length) {
+        if (created) {
           await recordAudit(tx, {
             actorId, action: 'relationship.added', objectType: parentRequest ? 'parent_student' : 'tutor_student',
             objectId: owner, relatedId: student,
@@ -85,18 +87,37 @@ export class AccountWorkflows {
     }, (applicantId) => ({ relatedId: applicantId }));
   }
 
+  /** Links two existing active accounts as an administrator. Repeats keep the same link. */
+  async addRelationship(actorId: string, kind: DirectRelationship, ownerId: string, studentId: string): Promise<void> {
+    const { objectType } = directRelationship(kind);
+    await auditMutation(this.db, {
+      actorId, action: 'relationship.added', objectType, objectId: ownerId, relatedId: studentId,
+    }, async (tx) => {
+      const accounts = await lockAccounts(tx, actorId, ownerId, studentId);
+      await assertAdmin(tx, actorId);
+      const owner = ownerId.toLowerCase();
+      const student = studentId.toLowerCase();
+      if (owner === student) throw new BadRequestException('Нужны разные учётные записи');
+      if (!accounts.includes(owner) || !accounts.includes(student)) throw new NotFoundException();
+      await assertMemberRole(tx, owner, kind);
+      await assertMemberRole(tx, student, 'student');
+      return insertDirectRelationship(tx, kind, owner, student);
+    }, (created) => created ? {} : null);
+  }
+
   /** Removes an existing direct parent or tutor relationship as an administrator. */
   async removeRelationship(actorId: string, kind: DirectRelationship, ownerId: string, studentId: string): Promise<void> {
+    const { table, column, objectType } = directRelationship(kind);
     await auditMutation(this.db, {
-      actorId, action: 'relationship.removed', objectType: kind === 'parent' ? 'parent_student' : 'tutor_student',
+      actorId, action: 'relationship.removed', objectType,
       objectId: ownerId, relatedId: studentId,
     }, async (tx) => {
       await lockAccounts(tx, actorId, ownerId, studentId);
       await assertAdmin(tx, actorId);
-      const removed: unknown[] = await tx.query(kind === 'parent'
-        ? 'WITH removed AS (DELETE FROM parent_students WHERE parent_id = $1 AND student_id = $2 RETURNING 1) SELECT 1 FROM removed'
-        : 'WITH removed AS (DELETE FROM tutor_students WHERE tutor_id = $1 AND student_id = $2 RETURNING 1) SELECT 1 FROM removed',
-      [ownerId, studentId]);
+      const removed: unknown[] = await tx.query(
+        `WITH removed AS (DELETE FROM ${table} WHERE ${column} = $1 AND student_id = $2 RETURNING 1) SELECT 1 FROM removed`,
+        [ownerId, studentId],
+      );
       if (!removed.length) throw new NotFoundException();
     });
   }
@@ -127,11 +148,11 @@ export class AccountWorkflows {
       const table = kind === 'student' ? 'class_students' : 'class_tutors';
       const column = kind === 'student' ? 'student_id' : 'tutor_id';
       if (add) {
-        const memberRoles = await activeRoles(tx, userId).catch((error: unknown) => {
-          if (error instanceof UnauthorizedException) throw new BadRequestException('Участник должен быть активен');
-          throw error;
-        });
-        if (!memberRoles.includes(kind)) throw new BadRequestException('Недопустимая роль участника');
+        await assertMemberRole(tx, userId, kind);
+        if (kind === 'student') {
+          const eligible: unknown[] = await tx.query('SELECT 1 FROM users WHERE id = $1 AND student_archived_at IS NULL', [userId]);
+          if (!eligible.length) throw new BadRequestException('Карточка ученика в архиве');
+        }
         await tx.query(`INSERT INTO ${table} (class_id, ${column}) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [classId, userId]);
       } else {
         await tx.query(`DELETE FROM ${table} WHERE class_id = $1 AND ${column} = $2`, [classId, userId]);
@@ -198,6 +219,29 @@ export class AccountWorkflows {
       return userId;
     }, (userId) => ({ actorId: userId, objectId: userId }));
   }
+}
+
+function directRelationship(kind: DirectRelationship) {
+  return kind === 'parent'
+    ? { table: 'parent_students', column: 'parent_id', objectType: 'parent_student' } as const
+    : { table: 'tutor_students', column: 'tutor_id', objectType: 'tutor_student' } as const;
+}
+
+async function insertDirectRelationship(db: Queries, kind: DirectRelationship, ownerId: string, studentId: string) {
+  const { table, column } = directRelationship(kind);
+  const created: unknown[] = await db.query(
+    `INSERT INTO ${table} (${column}, student_id) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING 1`,
+    [ownerId, studentId],
+  );
+  return created.length > 0;
+}
+
+async function assertMemberRole(db: Queries, userId: string, role: DirectRelationship | 'student') {
+  const roles = await activeRoles(db, userId).catch((error: unknown) => {
+    if (error instanceof UnauthorizedException) throw new BadRequestException('Участник должен быть активен');
+    throw error;
+  });
+  if (!roles.includes(role)) throw new BadRequestException('Недопустимая роль участника');
 }
 
 function registrationSelect() {

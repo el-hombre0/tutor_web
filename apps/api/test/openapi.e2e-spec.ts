@@ -145,11 +145,12 @@ describe('OpenAPI (e2e)', () => {
     });
     expect(paths['/students'].get.responses[200].content['application/json'].schema.required).toEqual(['students', 'groups']);
     expect(paths['/students/{id}'].get.responses[200].content['application/json'].schema.required).toEqual(
-      ['id', 'fullName', 'status', 'parents', 'tutors', 'groups'],
+      ['id', 'fullName', 'status', 'parents', 'tutors', 'groupTutors', 'groups', 'addableGroups', 'canManageRelationships'],
     );
     expect(paths['/audit'].head.security).toEqual([{ bearer: [] }]);
     expect(paths['/audit'].get.security).toEqual([{ bearer: [] }]);
     expect(paths['/registration-requests/{id}/approve'].post.security).toEqual([{ bearer: [] }]);
+    expect(paths['/relationships/{owners}/{ownerId}/students/{studentId}'].put.security).toEqual([{ bearer: [] }]);
     expect(paths['/users/{id}/password-recovery'].post.security).toEqual([{ bearer: [] }]);
     expect(paths['/auth/password-recovery'].post.security).toBeUndefined();
     expect(paths['/users'].head).toMatchObject({ security: [{ bearer: [] }] });

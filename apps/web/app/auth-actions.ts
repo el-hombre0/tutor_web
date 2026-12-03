@@ -39,10 +39,13 @@ export type AuditResult =
 interface NamedStudentContact { id: string; fullName: string }
 interface StudentGroup { id: string; name: string }
 interface StudentSummary extends NamedStudentContact { status: 'active' | 'archived' }
-interface StudentCard extends StudentSummary {
+export interface StudentCard extends StudentSummary {
   parents: NamedStudentContact[];
   tutors: NamedStudentContact[];
+  groupTutors: Array<NamedStudentContact & { groups: StudentGroup[] }>;
   groups: StudentGroup[];
+  addableGroups: StudentGroup[];
+  canManageRelationships: boolean;
 }
 type StudentCommand =
   | { type: 'list'; q?: string; groupId?: string; status?: string }
@@ -52,6 +55,23 @@ export type StudentResult =
   | { kind: 'card'; student: StudentCard }
   | { kind: 'expired' | 'forbidden' }
   | { kind: 'error'; message: string };
+
+type RelationshipCommand =
+  | { type: 'add-link' | 'remove-link'; owners: 'parents' | 'tutors'; ownerId: string; studentId: string }
+  | { type: 'add-to-group'; groupId: string; studentId: string };
+type WorkflowResult =
+  | { kind: 'updated' | 'expired' | 'forbidden' | 'conflict' }
+  | { kind: 'error'; message: string };
+
+interface RegistrationRequest {
+  id: string;
+  fullName: string;
+  role: 'student' | 'parent';
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: string;
+}
+type RegistrationCommand = { type: 'list' } | { type: 'approve' | 'reject'; id: string };
+export type RegistrationResult = { kind: 'registrations'; registrations: RegistrationRequest[] } | WorkflowResult;
 
 type UserCommand =
   | { type: 'list' }
@@ -213,6 +233,60 @@ export async function studentsAction(command: StudentCommand): Promise<StudentRe
     return { kind: 'card', student: await result.response.json() };
   }
   return { kind: 'error', message: 'Не удалось загрузить данные об учениках.' };
+}
+
+/** Adds or removes a direct link, or adds the pupil to an eligible group. */
+export async function relationshipsAction(command: RelationshipCommand): Promise<WorkflowResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  if (!isUuid(command?.studentId)) return { kind: 'error', message: 'Некорректный идентификатор ученика.' };
+  const { studentId } = command;
+  if (command.type === 'add-to-group' && isUuid(command.groupId)) {
+    return workflowResult(await workflowRequest(`/classes/${command.groupId}/students/${studentId}`, 'PUT'));
+  }
+  if ((command.type === 'add-link' || command.type === 'remove-link')
+    && (command.owners === 'parents' || command.owners === 'tutors') && isUuid(command.ownerId)) {
+    const path = `/relationships/${command.owners}/${command.ownerId}/students/${studentId}`;
+    return workflowResult(await workflowRequest(path, command.type === 'add-link' ? 'PUT' : 'DELETE'));
+  }
+  return { kind: 'error', message: 'Некорректные данные связи.' };
+}
+
+/** Reads the registration queue or submits a decision with the active session. */
+export async function registrationRequestsAction(command: RegistrationCommand): Promise<RegistrationResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  if (command?.type === 'list') {
+    const result = await workflowRequest('/registration-requests', 'GET');
+    if (result.kind === 'response' && result.response.ok) {
+      const registrations: RegistrationRequest[] = await result.response.json();
+      return { kind: 'registrations', registrations };
+    }
+    return workflowResult(result);
+  }
+  if ((command?.type === 'approve' || command?.type === 'reject') && isUuid(command.id)) {
+    return workflowResult(await workflowRequest(`/registration-requests/${command.id}/${command.type}`, 'POST'));
+  }
+  return { kind: 'error', message: 'Некорректная заявка.' };
+}
+
+async function workflowRequest(path: string, method: 'GET' | 'PUT' | 'DELETE' | 'POST') {
+  const jar = await cookies();
+  return requestWithSession(apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens), path, { method });
+}
+
+function workflowResult(result: Awaited<ReturnType<typeof workflowRequest>>): WorkflowResult {
+  if (result.kind !== 'response') return result;
+  switch (result.response.status) {
+    case 204: return { kind: 'updated' };
+    case 403: return { kind: 'forbidden' };
+    case 409: return { kind: 'conflict' };
+    case 400: return { kind: 'error', message: 'Проверьте роли и статус участников.' };
+    case 404: return { kind: 'error', message: 'Запись больше недоступна.' };
+    default: return { kind: 'error', message: 'Не удалось выполнить запрос. Попробуйте позже.' };
+  }
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 }
 
 function registryRequest(command: UserCommand): { path: string; options?: RequestInit } | undefined {
