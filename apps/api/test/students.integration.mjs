@@ -11,6 +11,7 @@ import { AccountWorkflowsController } from '../dist/auth/account-workflows.contr
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { StudentsController } from '../dist/students/students.controller.js';
 import { StudentsService } from '../dist/students/students.service.js';
+import { StudentEducationService } from '../dist/students/student-education.service.js';
 import { GroupsController } from '../dist/groups/groups.controller.js';
 import { GroupsService } from '../dist/groups/groups.service.js';
 
@@ -45,7 +46,7 @@ export async function checkStudents(db, auth) {
   await db.query('INSERT INTO parent_students (parent_id, student_id) VALUES ($1,$2),($1,$3),($4,$2)', [parent.id, direct.id, groupOnly.id, otherParent.id]);
   const app = (await Test.createTestingModule({
     controllers: [StudentsController, GroupsController, AccountWorkflowsController],
-    providers: [StudentsService, GroupsService, { provide: DataSource, useValue: db },
+    providers: [StudentsService, StudentEducationService, GroupsService, { provide: DataSource, useValue: db },
       { provide: AccountWorkflows, useValue: new AccountWorkflows(db, hasher) },
       { provide: AuthService, useValue: auth }, { provide: APP_GUARD, useClass: AccessTokenGuard }],
   }).overrideGuard(ThrottlerGuard).useValue({ canActivate: () => true }).compile()).createNestApplication();
@@ -85,7 +86,7 @@ export async function checkStudents(db, auth) {
     assert.deepEqual(card, { id: groupOnly.id, fullName: 'Ученик Групповой', status: 'active',
       parents: [{ id: parent.id, fullName: 'Parent' }], tutors: [], groups: [{ id: group.id, name: 'Видимая' }],
       groupTutors: [{ id: tutor.id, fullName: 'Tutor', groups: [{ id: group.id, name: 'Видимая' }] }],
-      addableGroups: [], canManageRelationships: false });
+      addableGroups: [], canManageRelationships: false, canFinishEducation: false });
     const directCard = (await api.get('/students/' + direct.id).set(tutorHeaders).expect(200)).body;
     assert.deepEqual(directCard.tutors, [{ id: tutor.id, fullName: 'Tutor' }]);
     assert.deepEqual(directCard.groupTutors, []);
@@ -227,7 +228,131 @@ export async function checkStudents(db, auth) {
     assert.deepEqual(preserved.tutors, directCard.tutors);
     assert.ok(preserved.groups.every(({ id }) => id !== adminGroup.id));
     await api.get('/students/' + direct.id).set(parentHeaders).expect(200);
+    await checkEducation({ api, db, auth, password, account, bearer, adminHeaders, tutorHeaders, parentHeaders, techHeaders, tutor, other, parent, admin });
   } finally {
     await app.close();
   }
+}
+
+async function checkEducation({ api, db, auth, password, account, bearer, adminHeaders, tutorHeaders, parentHeaders, techHeaders, tutor, other, parent, admin }) {
+  const third = await account('Third tutor', 'tutor');
+  const inactive = await account('Inactive recipient', 'tutor');
+  const finish = await account('Завершение', 'student');
+  const archive = await account('Архивирование', 'student');
+  const transfer = await account('Передача', 'student');
+  const race = await account('Конкурентная передача', 'student');
+  await db.query('UPDATE users SET is_active = false WHERE id = $1', [inactive.id]);
+  const [solo, shared] = await db.query("INSERT INTO classes (name) VALUES ('Индивидуальная'), ('Совместная') RETURNING id");
+  await db.query('INSERT INTO class_tutors VALUES ($1,$3),($2,$3),($2,$4)', [solo.id, shared.id, tutor.id, other.id]);
+  for (const student of [finish, archive, transfer, race]) {
+    await db.query('INSERT INTO class_students VALUES ($1,$3),($2,$3)', [solo.id, shared.id, student.id]);
+    await db.query('INSERT INTO tutor_students (tutor_id, student_id) VALUES ($1,$3),($2,$3)', [tutor.id, third.id, student.id]);
+    await db.query('INSERT INTO parent_students VALUES ($1,$2)', [parent.id, student.id]);
+  }
+  const otherHeaders = await bearer(other);
+  const thirdHeaders = await bearer(third);
+  const card = (student, headers = adminHeaders) => api.get('/students/' + student.id).set(headers);
+  const run = (student, operation, preview, headers, body = {}) =>
+    api.post(`/students/${student.id}/${operation}${preview ? '/preview' : ''}`).set(headers).send(body);
+  const effects = (plan) => Object.fromEntries(plan.groups.map(({ id, effect }) => [id, effect]));
+  const snapshot = async (student) => ({
+    tutors: await db.query('SELECT tutor_id FROM tutor_students WHERE student_id = $1 ORDER BY tutor_id', [student.id]),
+    groups: await db.query('SELECT class_id FROM class_students WHERE student_id = $1 ORDER BY class_id', [student.id]),
+    parents: await db.query('SELECT parent_id FROM parent_students WHERE student_id = $1 ORDER BY parent_id', [student.id]),
+  });
+  const transferInput = (targetTutorId) => ({ sourceTutorId: tutor.id, targetTutorId });
+  const finishBefore = await snapshot(finish);
+  await run(finish, 'finish', true, otherHeaders).expect(403);
+  assert.equal((await card(finish, tutorHeaders).expect(200)).body.canFinishEducation, true);
+  const finishPlan = (await run(finish, 'finish', true, tutorHeaders).expect(200)).body;
+  assert.equal(finishPlan.sourceTutor.id, tutor.id);
+  assert.deepEqual(effects(finishPlan), { [solo.id]: 'leave', [shared.id]: 'keep' });
+  assert.equal(finishPlan.groups.find(({ id }) => id === shared.id).tutors.length, 2);
+  assert.deepEqual(await snapshot(finish), finishBefore);
+  await run(finish, 'finish', false, tutorHeaders, { revision: finishPlan.revision }).expect(204);
+  assert.deepEqual(await snapshot(finish), {
+    tutors: [{ tutor_id: third.id }], groups: [{ class_id: shared.id }], parents: finishBefore.parents,
+  });
+  await run(finish, 'finish', false, tutorHeaders, { revision: finishPlan.revision }).expect(403);
+  assert.equal((await card(finish, tutorHeaders).expect(200)).body.canFinishEducation, false);
+  await card(finish, thirdHeaders).expect(200);
+  await card(finish, parentHeaders).expect(200);
+
+  const archiveSession = await auth.login({ email: archive.email, password });
+  const archiveHeaders = { Authorization: 'Bearer ' + archiveSession.accessToken };
+  for (const headers of [tutorHeaders, parentHeaders, archiveHeaders, techHeaders]) {
+    await run(archive, 'archive', true, headers).expect(403);
+    await run(archive, 'archive', false, headers, { revision: '0'.repeat(64) }).expect(403);
+  }
+  const archiveBefore = await snapshot(archive);
+  const archivePlan = (await run(archive, 'archive', true, adminHeaders).expect(200)).body;
+  assert.deepEqual(effects(archivePlan), { [solo.id]: 'hide-from-roster', [shared.id]: 'hide-from-roster' });
+  assert.ok(archivePlan.groups.every(({ students }) => students.some(({ id }) => id === archive.id)));
+  await run(archive, 'archive', false, adminHeaders, { revision: archivePlan.revision }).expect(204);
+  await run(archive, 'archive', false, adminHeaders, { revision: archivePlan.revision }).expect(409);
+  assert.deepEqual(await snapshot(archive), archiveBefore);
+  assert.equal((await card(archive).expect(200)).body.status, 'archived');
+  assert.deepEqual((await card(archive).expect(200)).body.addableGroups, []);
+  await card(archive, archiveHeaders).expect(200);
+  await auth.refresh({ refreshToken: archiveSession.refreshToken });
+  await card(archive, parentHeaders).expect(200);
+  const archived = (await api.get('/students?status=archived&q=Архивирование').set(adminHeaders).expect(200)).body.students;
+  assert.deepEqual(archived.map(({ id }) => id), [archive.id]);
+  const roster = (await api.get('/classes/' + shared.id).set(adminHeaders).expect(200)).body;
+  assert.ok(!roster.students.some(({ id }) => id === archive.id));
+  assert.ok(!roster.studentCandidates.some(({ id }) => id === archive.id));
+
+  await run(transfer, 'transfer', true, tutorHeaders, transferInput(other.id)).expect(403);
+  await run(transfer, 'transfer', true, adminHeaders, transferInput(inactive.id)).expect(400);
+  await run(transfer, 'transfer', true, adminHeaders, transferInput(tutor.id)).expect(400);
+  await run(transfer, 'transfer', false, adminHeaders, transferInput(other.id)).expect(400);
+  const transferBefore = await snapshot(transfer);
+  const input = transferInput(third.id);
+  const plan = (await run(transfer, 'transfer', true, adminHeaders, input).expect(200)).body;
+  assert.equal(plan.alreadyLinked, true);
+  assert.equal(plan.targetTutor.id, third.id);
+  assert.deepEqual(effects(plan), { [solo.id]: 'leave', [shared.id]: 'keep' });
+
+  const rollbackInput = transferInput(other.id);
+  const rollbackPlan = (await run(transfer, 'transfer', true, adminHeaders, rollbackInput).expect(200)).body;
+  assert.equal(rollbackPlan.alreadyLinked, false);
+  await db.query("ALTER TABLE audit_events ADD CONSTRAINT test_education_rollback CHECK (action <> 'student.transferred' OR result <> 'success')");
+  try {
+    await run(transfer, 'transfer', false, adminHeaders, { ...rollbackInput, revision: rollbackPlan.revision }).expect(500);
+    assert.deepEqual(await snapshot(transfer), transferBefore);
+  } finally {
+    await db.query('ALTER TABLE audit_events DROP CONSTRAINT test_education_rollback');
+  }
+  await api.put(`/classes/${solo.id}/tutors/${other.id}`).set(adminHeaders).expect(204);
+  await run(transfer, 'transfer', false, adminHeaders, { ...input, revision: plan.revision }).expect(409);
+  assert.deepEqual(await snapshot(transfer), transferBefore);
+  await api.delete(`/classes/${solo.id}/tutors/${other.id}`).set(adminHeaders).expect(204);
+  const refreshed = (await run(transfer, 'transfer', true, adminHeaders, input).expect(200)).body;
+  await run(transfer, 'transfer', false, adminHeaders, { ...input, revision: refreshed.revision }).expect(204);
+  await run(transfer, 'transfer', false, adminHeaders, { ...input, revision: refreshed.revision }).expect(409);
+  assert.deepEqual(await snapshot(transfer), {
+    tutors: [{ tutor_id: third.id }], groups: [{ class_id: shared.id }], parents: transferBefore.parents,
+  });
+  await card(transfer, tutorHeaders).expect(200);
+  await api.delete(`/classes/${shared.id}/students/${transfer.id}`).set(adminHeaders).expect(204);
+  await card(transfer, tutorHeaders).expect(403);
+  await card(transfer, parentHeaders).expect(200);
+  await card(transfer, thirdHeaders).expect(200);
+
+  const fourth = await account('New recipient', 'tutor');
+  const fourthHeaders = await bearer(fourth);
+  await card(race, fourthHeaders).expect(403);
+  const attempts = [fourth.id, other.id].map(transferInput);
+  const previews = await Promise.all(attempts.map((body) => run(race, 'transfer', true, adminHeaders, body).expect(200)));
+  assert.ok(previews.every(({ body }) => body.alreadyLinked === false));
+  const results = await Promise.all(attempts.map((body, index) =>
+    run(race, 'transfer', false, adminHeaders, { ...body, revision: previews[index].body.revision })));
+  assert.deepEqual(results.map(({ status }) => status).sort((a, b) => a - b), [204, 409]);
+  const winner = results.findIndex(({ status }) => status === 204);
+  await card(race, [fourthHeaders, otherHeaders][winner]).expect(200);
+  const raceAfter = await snapshot(race);
+  assert.deepEqual(new Set(raceAfter.tutors.map(({ tutor_id }) => tutor_id)), new Set([third.id, attempts[winner].targetTutorId]));
+  assert.deepEqual(raceAfter.groups, [{ class_id: shared.id }]);
+  const events = await db.query("SELECT action, result FROM audit_events WHERE actor_id = $1 AND object_id = $2 AND action = 'student.transferred'", [admin.id, race.id]);
+  assert.deepEqual(events.map(({ result }) => result).sort((a, b) => a.localeCompare(b)), ['conflict', 'success']);
 }

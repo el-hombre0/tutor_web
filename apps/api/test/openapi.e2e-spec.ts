@@ -15,6 +15,7 @@ import { DataSource } from 'typeorm';
 import { setupOpenApi } from '../src/openapi.js';
 import { StudentsController } from '../src/students/students.controller.js';
 import { StudentsService } from '../src/students/students.service.js';
+import { StudentEducationService } from '../src/students/student-education.service.js';
 
 describe('OpenAPI (e2e)', () => {
   let app: INestApplication | undefined;
@@ -33,6 +34,7 @@ describe('OpenAPI (e2e)', () => {
         { provide: DataSource, useValue: {} },
         { provide: AccountWorkflows, useValue: {} },
         { provide: StudentsService, useValue: {} },
+        { provide: StudentEducationService, useValue: {} },
       ],
     })
       .overrideGuard(ThrottlerGuard)
@@ -145,8 +147,15 @@ describe('OpenAPI (e2e)', () => {
     });
     expect(paths['/students'].get.responses[200].content['application/json'].schema.required).toEqual(['students', 'groups']);
     expect(paths['/students/{id}'].get.responses[200].content['application/json'].schema.required).toEqual(
-      ['id', 'fullName', 'status', 'parents', 'tutors', 'groupTutors', 'groups', 'addableGroups', 'canManageRelationships'],
+      ['id', 'fullName', 'status', 'parents', 'tutors', 'groupTutors', 'groups', 'addableGroups', 'canManageRelationships', 'canFinishEducation'],
     );
+    const educationPreview = paths['/students/{id}/{operation}/preview'].post;
+    const educationConfirm = paths['/students/{id}/{operation}'].post;
+    expect(educationPreview.security).toEqual([{ bearer: [] }]);
+    expect(educationPreview.responses).toHaveProperty('200');
+    expect(educationConfirm.security).toEqual([{ bearer: [] }]);
+    expect(educationConfirm.responses).toHaveProperty('409');
+    expect(educationConfirm.requestBody.content['application/json'].schema.required).toEqual(['revision']);
     expect(paths['/audit'].head.security).toEqual([{ bearer: [] }]);
     expect(paths['/audit'].get.security).toEqual([{ bearer: [] }]);
     expect(paths['/registration-requests/{id}/approve'].post.security).toEqual([{ bearer: [] }]);

@@ -1,12 +1,13 @@
 import {
-  BadRequestException, Controller, Get, Head, Header, Inject, Param, ParseUUIDPipe, Query, Req,
+  BadRequestException, Body, Controller, Get, Head, Header, HttpCode, Inject, Param, ParseEnumPipe, ParseUUIDPipe, Post, Query, Req,
 } from '@nestjs/common';
 import {
-  ApiBadRequestResponse, ApiBearerAuth, ApiForbiddenResponse, ApiNotFoundResponse, ApiOkResponse,
+  ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiConflictResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse,
   ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import type { AuthenticatedRequest } from '../auth/access-token.guard.js';
 import { StudentsService, type StudentCard, type StudentDirectory } from './students.service.js';
+import { StudentEducationService, type EducationCommand, type EducationPreview } from './student-education.service.js';
 
 @ApiTags('Students')
 @ApiBearerAuth()
@@ -16,6 +17,7 @@ import { StudentsService, type StudentCard, type StudentDirectory } from './stud
 export class StudentsController {
   constructor(
     @Inject(StudentsService) private readonly students: Pick<StudentsService, 'assertAccess' | 'list' | 'get'>,
+    @Inject(StudentEducationService) private readonly education: Pick<StudentEducationService, 'preview' | 'confirm'>,
   ) {}
 
   /** Checks whether the session can open the pupil directory. */
@@ -58,7 +60,7 @@ export class StudentsController {
   @Header('Cache-Control', 'no-store')
   @ApiParam({ name: 'id', format: 'uuid' })
   @ApiOkResponse({ schema: {
-    type: 'object', required: ['id', 'fullName', 'status', 'parents', 'tutors', 'groupTutors', 'groups', 'addableGroups', 'canManageRelationships'],
+    type: 'object', required: ['id', 'fullName', 'status', 'parents', 'tutors', 'groupTutors', 'groups', 'addableGroups', 'canManageRelationships', 'canFinishEducation'],
     properties: {
       ...summarySchema().properties,
       parents: { type: 'array', items: namedSchema('fullName') },
@@ -70,6 +72,7 @@ export class StudentsController {
       groups: { type: 'array', items: namedSchema('name') },
       addableGroups: { type: 'array', items: namedSchema('name') },
       canManageRelationships: { type: 'boolean' },
+      canFinishEducation: { type: 'boolean' },
     },
   } })
   @ApiBadRequestResponse({ description: 'Invalid pupil ID.' })
@@ -77,6 +80,70 @@ export class StudentsController {
   get(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string): Promise<StudentCard> {
     return this.students.get(request.auth.userId, id);
   }
+
+  /** Shows the links and group memberships affected by a proposed education operation. */
+  @Post(':id/:operation/preview')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  @ApiParam({ name: 'operation', enum: ['finish', 'archive', 'transfer'] })
+  @ApiBody({ schema: educationBodySchema(false) })
+  @ApiOkResponse({ description: 'Current effects of the operation, including the revision required for confirmation.' })
+  @ApiBadRequestResponse({ description: 'Invalid education operation or ineligible recipient.' })
+  @ApiConflictResponse({ description: 'The card is archived or the source link was removed.' })
+  previewEducation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('operation', new ParseEnumPipe({ finish: 'finish', archive: 'archive', transfer: 'transfer' })) operation: EducationCommand['operation'],
+    @Body() body: unknown,
+  ): Promise<EducationPreview> {
+    const { command } = educationInput(operation, body);
+    return this.education.preview(request.auth.userId, id.toLowerCase(), command);
+  }
+
+  /** Applies a previously previewed education operation if the relevant state still matches. */
+  @Post(':id/:operation')
+  @HttpCode(204)
+  @ApiParam({ name: 'operation', enum: ['finish', 'archive', 'transfer'] })
+  @ApiBody({ schema: educationBodySchema(true) })
+  @ApiNoContentResponse()
+  @ApiBadRequestResponse({ description: 'Invalid education operation, revision or recipient.' })
+  @ApiConflictResponse({ description: 'The state changed since the preview or the operation was already applied.' })
+  confirmEducation(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('operation', new ParseEnumPipe({ finish: 'finish', archive: 'archive', transfer: 'transfer' })) operation: EducationCommand['operation'],
+    @Body() body: unknown,
+  ): Promise<void> {
+    const { command, revision } = educationInput(operation, body);
+    if (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) {
+      throw new BadRequestException('Сначала получите предварительный просмотр');
+    }
+    return this.education.confirm(request.auth.userId, id.toLowerCase(), command, revision);
+  }
+}
+
+function educationInput(operation: EducationCommand['operation'], body: unknown) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new BadRequestException('Некорректные данные операции');
+  const { sourceTutorId, targetTutorId, revision } = body as Record<string, unknown>;
+  if (operation !== 'transfer') return { command: { operation }, revision };
+  if (!isUuid(sourceTutorId) || !isUuid(targetTutorId)) throw new BadRequestException('Укажите обоих репетиторов');
+  return { command: { operation, sourceTutorId: sourceTutorId.toLowerCase(), targetTutorId: targetTutorId.toLowerCase() }, revision };
+}
+
+function educationBodySchema(confirm: boolean) {
+  const transfer = {
+    sourceTutorId: { type: 'string', format: 'uuid', description: 'Required for transfer.' },
+    targetTutorId: { type: 'string', format: 'uuid', description: 'Required for transfer.' },
+  };
+  return {
+    type: 'object',
+    required: confirm ? ['revision'] : [],
+    properties: confirm ? { ...transfer, revision: { type: 'string', pattern: '^[a-f0-9]{64}$' } } : transfer,
+  };
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
 }
 
 function namedSchema(field: 'fullName' | 'name') {

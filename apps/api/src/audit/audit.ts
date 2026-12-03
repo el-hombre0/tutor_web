@@ -6,6 +6,7 @@ type AuditAction =
   | 'registration.approved' | 'registration.rejected'
   | 'relationship.added' | 'relationship.removed'
   | 'class.created' | 'class.renamed' | 'class.deleted'
+  | 'student.education_finished' | 'student.archived' | 'student.transferred'
   | 'role.assigned' | 'role.removed'
   | 'password.recovery_issued' | 'password.recovered'
   | 'session.revoked' | 'audit.read_granted' | 'audit.read_revoked' | 'profile.updated';

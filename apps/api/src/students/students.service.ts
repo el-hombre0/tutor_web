@@ -14,6 +14,7 @@ export interface StudentCard extends StudentSummary {
   groups: NamedGroup[];
   addableGroups: NamedGroup[];
   canManageRelationships: boolean;
+  canFinishEducation: boolean;
 }
 export interface StudentDirectory { students: StudentSummary[]; groups: NamedGroup[] }
 export interface StudentFilters { q: string; status: StudentStatus | 'all'; groupId?: string }
@@ -94,7 +95,8 @@ export class StudentsService {
             AND ('admin' = ANY($2) OR (s.as_direct_tutor AND c.id IN (SELECT id FROM tutor_groups)))
             AND NOT EXISTS (SELECT 1 FROM class_students cs WHERE cs.student_id = s.id AND cs.class_id = c.id)
         ), '[]') AS "addableGroups",
-        ('admin' = ANY($2)) AS "canManageRelationships"
+        ('admin' = ANY($2)) AS "canManageRelationships",
+        (s.status = 'active' AND s.as_direct_tutor) AS "canFinishEducation"
       FROM student_scope s`,
       [actorId, roles, id],
     );

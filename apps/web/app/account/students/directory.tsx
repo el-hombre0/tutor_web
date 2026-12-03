@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { withSessionLock } from '@/lib/session-lock';
 import { StudentRelationships } from './relationships';
+import { StudentEducation } from './education';
 
 type Command = Parameters<typeof studentsAction>[0];
 
@@ -27,6 +28,8 @@ export function StudentDirectory() {
   const [directory, setDirectory] = useState<StudentResult>();
   const [card, setCard] = useState<StudentResult>();
   const [searchError, setSearchError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [filters, setFilters] = useState<Extract<Command, { type: 'list' }>>({ type: 'list' });
   const [busy, startTransition] = useTransition();
 
   useEffect(() => {
@@ -34,6 +37,20 @@ export function StudentDirectory() {
     void load({ type: 'list' }).then((result) => { if (active) setDirectory(result); });
     return () => { active = false; };
   }, []);
+
+  async function refreshEducation(id: string, message?: string) {
+    if (message) setNotice(message);
+    const updatedCard = await load({ type: 'get', id });
+    setCard((current) => current?.kind === 'card' && current.student.id === id
+      ? updatedCard.kind === 'forbidden' ? undefined : updatedCard
+      : current);
+    const updatedDirectory = await load(filters);
+    if (updatedDirectory.kind === 'error') setSearchError(updatedDirectory.message);
+    else {
+      setSearchError('');
+      setDirectory(updatedDirectory);
+    }
+  }
 
   if (directory?.kind === 'expired' || card?.kind === 'expired') {
     return <Button asChild><Link href="/login">Войти в аккаунт</Link></Button>;
@@ -44,7 +61,7 @@ export function StudentDirectory() {
     return (
       <div className="space-y-4">
         <p role="alert">{directory.kind === 'error' ? directory.message : 'Не удалось загрузить список.'}</p>
-        <Button disabled={busy} onClick={() => startTransition(async () => setDirectory(await load({ type: 'list' })))}>
+        <Button disabled={busy} onClick={() => startTransition(async () => setDirectory(await load(filters)))}>
           Повторить
         </Button>
       </div>
@@ -58,12 +75,17 @@ export function StudentDirectory() {
         const values = new FormData(event.currentTarget);
         setCard(undefined);
         setSearchError('');
+        setNotice('');
+        const nextFilters = {
+          type: 'list' as const, q: String(values.get('q')), groupId: String(values.get('groupId')), status: String(values.get('status')),
+        };
         startTransition(async () => {
-          const result = await load({
-            type: 'list', q: String(values.get('q')), groupId: String(values.get('groupId')), status: String(values.get('status')),
-          });
+          const result = await load(nextFilters);
           if (result.kind === 'error') setSearchError(result.message);
-          else setDirectory(result);
+          else {
+            setFilters(nextFilters);
+            setDirectory(result);
+          }
         });
       }}>
         <label className="space-y-1 text-sm">
@@ -89,6 +111,7 @@ export function StudentDirectory() {
       </form>
 
       {searchError && <p role="alert">{searchError}</p>}
+      {notice && <p role="status">{notice}</p>}
       <div className="grid items-start gap-6 md:grid-cols-2" aria-busy={busy}>
         {directory.students.length === 0 ? <p role="status">Ученики не найдены.</p> : (
           <ul aria-label="Ученики" className="divide-y rounded-xl border border-[#d8ded5] bg-white">
@@ -101,6 +124,7 @@ export function StudentDirectory() {
                   disabled={busy}
                   onClick={() => {
                     setCard(undefined);
+                    setNotice('');
                     startTransition(async () => setCard(await load({ type: 'get', id })));
                   }}>
                   <span className="font-medium">{fullName}</span>
@@ -113,7 +137,7 @@ export function StudentDirectory() {
         {card?.kind === 'forbidden' && <p role="alert">У вас нет доступа к этой карточке.</p>}
         {card?.kind === 'error' && <p role="alert">{card.message}</p>}
         {card?.kind === 'card' && (
-          <section aria-labelledby="student-name" className="space-y-4 rounded-xl border border-[#d8ded5] bg-white p-5">
+          <section key={card.student.id} aria-labelledby="student-name" className="min-w-0 space-y-4 rounded-xl border border-[#d8ded5] bg-white p-5">
             <h2 id="student-name" className="font-serif text-2xl">{card.student.fullName}</h2>
             <dl className="space-y-4">
               <div>
@@ -121,10 +145,12 @@ export function StudentDirectory() {
                 <dd className="mt-1 text-sm">{statusLabel(card.student.status)}</dd>
               </div>
             </dl>
-            <StudentRelationships key={card.student.id} student={card.student} onRefresh={async (id) => {
+            <StudentRelationships student={card.student} onRefresh={async (id) => {
               const next = await load({ type: 'get', id });
               setCard((current) => current?.kind === 'card' && current.student.id === id ? next : current);
             }} onExpired={() => setCard({ kind: 'expired' })} />
+            <StudentEducation student={card.student} busy={busy} startTransition={startTransition}
+              onChanged={refreshEducation} onExpired={() => setCard({ kind: 'expired' })} />
           </section>
         )}
       </div>

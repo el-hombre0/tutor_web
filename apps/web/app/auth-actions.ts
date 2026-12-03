@@ -46,6 +46,7 @@ export interface StudentCard extends StudentSummary {
   groups: StudentGroup[];
   addableGroups: StudentGroup[];
   canManageRelationships: boolean;
+  canFinishEducation: boolean;
 }
 type StudentCommand =
   | { type: 'list'; q?: string; groupId?: string; status?: string }
@@ -86,6 +87,21 @@ type RelationshipCommand =
 type WorkflowResult =
   | { kind: 'updated' | 'expired' | 'forbidden' | 'conflict' }
   | { kind: 'error'; message: string };
+
+export type EducationCommand =
+  | { operation: 'finish' | 'archive' }
+  | { operation: 'transfer'; sourceTutorId: string; targetTutorId: string };
+export interface EducationPreview {
+  sourceTutor: NamedStudentContact | null;
+  targetTutor: NamedStudentContact | null;
+  alreadyLinked: boolean;
+  groups: Array<StudentGroup & {
+    tutors: NamedStudentContact[];
+    students: NamedStudentContact[];
+    effect: 'leave' | 'keep' | 'hide-from-roster';
+  }>;
+  revision: string;
+}
 
 interface RegistrationRequest {
   id: string;
@@ -273,6 +289,35 @@ export async function relationshipsAction(command: RelationshipCommand): Promise
     return workflowResult(await workflowRequest(path, command.type === 'add-link' ? 'PUT' : 'DELETE'));
   }
   return { kind: 'error', message: 'Некорректные данные связи.' };
+}
+
+/** Previews or confirms an education operation using the current session. */
+export async function educationAction(
+  studentId: string, command: EducationCommand, revision?: string,
+): Promise<{ kind: 'preview'; plan: EducationPreview } | WorkflowResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  if (!isUuid(studentId) || !command || typeof command !== 'object') {
+    return { kind: 'error', message: 'Некорректные данные операции.' };
+  }
+  const { operation } = command;
+  if (operation !== 'finish' && operation !== 'archive' && operation !== 'transfer') {
+    return { kind: 'error', message: 'Некорректная операция.' };
+  }
+  if (operation === 'transfer' && (!isUuid(command.sourceTutorId) || !isUuid(command.targetTutorId))) {
+    return { kind: 'error', message: 'Выберите обоих репетиторов.' };
+  }
+  if (revision !== undefined && (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision))) {
+    return { kind: 'error', message: 'Сначала проверьте условия операции.' };
+  }
+  const body = operation === 'transfer'
+    ? { sourceTutorId: command.sourceTutorId, targetTutorId: command.targetTutorId, revision }
+    : { revision };
+  const path = `/students/${studentId}/${operation}`;
+  const result = await workflowRequest(revision === undefined ? `${path}/preview` : path, 'POST', body);
+  if (revision === undefined && result.kind === 'response' && result.response.ok) {
+    return { kind: 'preview', plan: await result.response.json() };
+  }
+  return workflowResult(result);
 }
 
 /** Reads groups or sends a group and roster change through the active session. */
