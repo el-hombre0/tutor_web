@@ -20,6 +20,8 @@
 # production
 **/build/
 **/dist/
+**/.material-objects/
+/storage
 
 # misc
 .DS_Store

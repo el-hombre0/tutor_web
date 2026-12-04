@@ -18,6 +18,10 @@ import { StudentsService } from '../src/students/students.service.js';
 import { StudentEducationService } from '../src/students/student-education.service.js';
 import { GroupsController } from '../src/groups/groups.controller.js';
 import { GroupsService } from '../src/groups/groups.service.js';
+import { MaterialsController } from '../src/materials/materials.controller.js';
+import { MaterialUploads } from '../src/materials/material-uploads.service.js';
+import { MaterialLibraryController } from '../src/materials/material-library.controller.js';
+import { MaterialLibrary } from '../src/materials/material-library.service.js';
 
 describe('OpenAPI (e2e)', () => {
   let app: INestApplication | undefined;
@@ -28,7 +32,7 @@ describe('OpenAPI (e2e)', () => {
 
   it('serves Swagger UI and documents the contracts for all API routes', async () => {
     const module = await Test.createTestingModule({
-      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController, GroupsController],
+      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController, GroupsController, MaterialsController, MaterialLibraryController],
       providers: [
         { provide: AppService, useValue: {} },
         { provide: AuthService, useValue: {} },
@@ -38,6 +42,8 @@ describe('OpenAPI (e2e)', () => {
         { provide: StudentsService, useValue: {} },
         { provide: StudentEducationService, useValue: {} },
         { provide: GroupsService, useValue: {} },
+        { provide: MaterialUploads, useValue: {} },
+        { provide: MaterialLibrary, useValue: {} },
       ],
     })
       .overrideGuard(ThrottlerGuard)
@@ -176,6 +182,21 @@ describe('OpenAPI (e2e)', () => {
     expect(paths['/classes'].post.responses[201].content['application/json'].schema.required).toEqual(['id', 'name']);
     expect(paths['/classes/{id}'].get.responses[200].content['application/json'].schema.required)
       .toEqual(['id', 'name', 'tutors', 'students', 'studentCandidates', 'canManage']);
+    for (const upload of [paths['/materials/files'].post, paths['/materials/{id}/versions/files'].post]) {
+      expect(upload.security).toEqual([{ bearer: [] }]);
+      expect(upload.requestBody.content['application/octet-stream'].schema).toEqual({ type: 'string', format: 'binary' });
+      expect(upload.responses).toHaveProperty('413');
+      expect(upload.responses).toHaveProperty('415');
+    }
+    for (const operation of [
+      paths['/materials'].get, paths['/materials'].post, paths['/materials/{id}'].get, paths['/materials/{id}/file'].get,
+      paths['/materials/{id}/versions/{versionId}/file'].get, paths['/materials/{id}/grants'].get,
+      paths['/materials/{id}/grants/{target}/{granteeId}/{action}'].put,
+      paths['/materials/{id}/grants/{target}/{granteeId}/{action}'].delete,
+    ]) {
+      expect(operation.security).toEqual([{ bearer: [] }]);
+    }
+    expect(paths['/materials'].get.responses[200].content['application/json'].schema.required).toEqual(['materials', 'total']);
     const membership = paths['/classes/{classId}/{members}/{id}'];
     for (const operation of [membership.put, membership.delete]) {
       expect(operation.security).toEqual([{ bearer: [] }]);

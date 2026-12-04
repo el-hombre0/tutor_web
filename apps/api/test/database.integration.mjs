@@ -10,6 +10,7 @@ import { checkAudit } from './audit.integration.mjs';
 import { checkUserManagement } from './users.integration.mjs';
 import { checkStudents } from './students.integration.mjs';
 import { checkMaterials } from './materials.integration.mjs';
+import { checkMaterialUploads } from './material-uploads.integration.mjs';
 import { JwtService } from '@nestjs/jwt';
 
 const env = {
@@ -53,6 +54,7 @@ try {
     assert.deepEqual(await authLegacy(dataSource, users[0].id), true);
     await dataSource.query("INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE name='student'", [users[2].id]);
     process.env.JWT_ACCESS_SECRET = 'test-only-secret-with-at-least-32-characters';
+    await checkMaterialUploads(dataSource, users[0].id, users[2].id, stageThreeClassId);
     const auth = new AuthService(dataSource, new ArgonPasswordHasher(), new JwtService());
     await assert.rejects(auth.register({ email: 'new@example.test', password: 'Example123', fullName: 'Student', role: 'student', code: 'INVALID', consent: true }));
     assert.deepEqual(await auth.register({ email: 'new@example.test', password: 'Example123', fullName: 'Student', role: 'student', code: tutorCode.toLowerCase(), consent: true }), { status: 'pending' });

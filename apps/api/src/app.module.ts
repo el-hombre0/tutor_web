@@ -6,11 +6,12 @@ import { DatabaseModule } from './database/database.module.js';
 import { AppController } from './app.controller.js';
 import { AppService } from './app.service.js';
 import { DatabaseHealth, PostgresHealth } from './database-health.js';
+import { MaterialsModule } from './materials/materials.module.js';
 
 @Module({
   imports: [TypeOrmModule.forRootAsync({
     useFactory: () => ({ ...databaseOptions(process.env, process.argv.includes('--migrate')), retryAttempts: 1 }),
-  }), DatabaseModule, AuthModule],
+  }), DatabaseModule, AuthModule, MaterialsModule],
   controllers: [AppController],
   providers: [AppService, { provide: DatabaseHealth, useClass: PostgresHealth }],
 })
