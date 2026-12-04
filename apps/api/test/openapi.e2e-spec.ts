@@ -16,6 +16,8 @@ import { setupOpenApi } from '../src/openapi.js';
 import { StudentsController } from '../src/students/students.controller.js';
 import { StudentsService } from '../src/students/students.service.js';
 import { StudentEducationService } from '../src/students/student-education.service.js';
+import { GroupsController } from '../src/groups/groups.controller.js';
+import { GroupsService } from '../src/groups/groups.service.js';
 
 describe('OpenAPI (e2e)', () => {
   let app: INestApplication | undefined;
@@ -26,7 +28,7 @@ describe('OpenAPI (e2e)', () => {
 
   it('serves Swagger UI and documents the contracts for all API routes', async () => {
     const module = await Test.createTestingModule({
-      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController],
+      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController, GroupsController],
       providers: [
         { provide: AppService, useValue: {} },
         { provide: AuthService, useValue: {} },
@@ -35,6 +37,7 @@ describe('OpenAPI (e2e)', () => {
         { provide: AccountWorkflows, useValue: {} },
         { provide: StudentsService, useValue: {} },
         { provide: StudentEducationService, useValue: {} },
+        { provide: GroupsService, useValue: {} },
       ],
     })
       .overrideGuard(ThrottlerGuard)
@@ -153,11 +156,31 @@ describe('OpenAPI (e2e)', () => {
     const educationConfirm = paths['/students/{id}/{operation}'].post;
     expect(educationPreview.security).toEqual([{ bearer: [] }]);
     expect(educationPreview.responses).toHaveProperty('200');
+    expect(educationPreview.responses[200].content['application/json'].schema).toMatchObject({
+      required: ['sourceTutor', 'targetTutor', 'alreadyLinked', 'groups', 'revision'],
+      properties: { groups: { items: { properties: {
+        effect: { enum: ['leave', 'keep', 'hide-from-roster'] },
+      } } } },
+    });
     expect(educationConfirm.security).toEqual([{ bearer: [] }]);
     expect(educationConfirm.responses).toHaveProperty('409');
     expect(educationConfirm.requestBody.content['application/json'].schema.required).toEqual(['revision']);
     expect(paths['/audit'].head.security).toEqual([{ bearer: [] }]);
     expect(paths['/audit'].get.security).toEqual([{ bearer: [] }]);
+    expect(paths['/registration-requests'].get.responses[200].content['application/json'].schema.items).toMatchObject({
+      required: ['id', 'userId', 'ownerId', 'fullName', 'role', 'status', 'createdAt'],
+      properties: { status: { enum: ['pending', 'approved', 'rejected'] } },
+    });
+    expect(paths['/classes'].get.responses[200].content['application/json'].schema.required)
+      .toEqual(['groups', 'canCreate', 'canAssignTutors', 'tutorCandidates']);
+    expect(paths['/classes'].post.responses[201].content['application/json'].schema.required).toEqual(['id', 'name']);
+    expect(paths['/classes/{id}'].get.responses[200].content['application/json'].schema.required)
+      .toEqual(['id', 'name', 'tutors', 'students', 'studentCandidates', 'canManage']);
+    const membership = paths['/classes/{classId}/{members}/{id}'];
+    for (const operation of [membership.put, membership.delete]) {
+      expect(operation.security).toEqual([{ bearer: [] }]);
+      expect(Object.keys(operation.responses)).toEqual(['204', '400', '401', '403', '404']);
+    }
     expect(paths['/registration-requests/{id}/approve'].post.security).toEqual([{ bearer: [] }]);
     expect(paths['/relationships/{owners}/{ownerId}/students/{studentId}'].put.security).toEqual([{ bearer: [] }]);
     expect(paths['/users/{id}/password-recovery'].post.security).toEqual([{ bearer: [] }]);

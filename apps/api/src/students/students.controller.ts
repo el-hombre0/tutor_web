@@ -6,6 +6,7 @@ import {
   ApiParam, ApiQuery, ApiTags, ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import type { AuthenticatedRequest } from '../auth/access-token.guard.js';
+import { namedSchema } from '../openapi.js';
 import { StudentsService, type StudentCard, type StudentDirectory } from './students.service.js';
 import { StudentEducationService, type EducationCommand, type EducationPreview } from './student-education.service.js';
 
@@ -87,8 +88,26 @@ export class StudentsController {
   @Header('Cache-Control', 'no-store')
   @ApiParam({ name: 'operation', enum: ['finish', 'archive', 'transfer'] })
   @ApiBody({ schema: educationBodySchema(false) })
-  @ApiOkResponse({ description: 'Current effects of the operation, including the revision required for confirmation.' })
+  @ApiOkResponse({ schema: {
+    type: 'object', required: ['sourceTutor', 'targetTutor', 'alreadyLinked', 'groups', 'revision'],
+    properties: {
+      sourceTutor: { ...namedSchema('fullName'), nullable: true },
+      targetTutor: { ...namedSchema('fullName'), nullable: true },
+      alreadyLinked: { type: 'boolean', description: 'Whether the recipient already has a direct link.' },
+      groups: { type: 'array', items: {
+        type: 'object', required: ['id', 'name', 'tutors', 'students', 'effect'],
+        properties: {
+          ...namedSchema('name').properties,
+          tutors: { type: 'array', items: namedSchema('fullName') },
+          students: { type: 'array', items: namedSchema('fullName'), description: 'Active roster for the archive operation.' },
+          effect: { type: 'string', enum: ['leave', 'keep', 'hide-from-roster'] },
+        },
+      } },
+      revision: { type: 'string', pattern: '^[a-f0-9]{64}$', description: 'Opaque revision required for confirmation.' },
+    },
+  } })
   @ApiBadRequestResponse({ description: 'Invalid education operation or ineligible recipient.' })
+  @ApiNotFoundResponse({ description: 'Pupil card not found.' })
   @ApiConflictResponse({ description: 'The card is archived or the source link was removed.' })
   previewEducation(
     @Req() request: AuthenticatedRequest,
@@ -107,6 +126,7 @@ export class StudentsController {
   @ApiBody({ schema: educationBodySchema(true) })
   @ApiNoContentResponse()
   @ApiBadRequestResponse({ description: 'Invalid education operation, revision or recipient.' })
+  @ApiNotFoundResponse({ description: 'Pupil card not found.' })
   @ApiConflictResponse({ description: 'The state changed since the preview or the operation was already applied.' })
   confirmEducation(
     @Req() request: AuthenticatedRequest,
@@ -144,13 +164,6 @@ function educationBodySchema(confirm: boolean) {
 
 function isUuid(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value);
-}
-
-function namedSchema(field: 'fullName' | 'name') {
-  return {
-    type: 'object', required: ['id', field],
-    properties: { id: { type: 'string', format: 'uuid' }, [field]: { type: 'string' } },
-  };
 }
 
 function summarySchema() {

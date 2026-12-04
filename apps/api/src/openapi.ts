@@ -13,3 +13,11 @@ export function setupOpenApi(app: INestApplication): void {
     SwaggerModule.createDocument(app, config),
   );
 }
+
+/** Describes a group or account reference used in education responses. */
+export function namedSchema(field: 'fullName' | 'name') {
+  return {
+    type: 'object', required: ['id', field],
+    properties: { id: { type: 'string', format: 'uuid' }, [field]: { type: 'string' } },
+  };
+}

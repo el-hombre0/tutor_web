@@ -2,11 +2,13 @@ import {
   Body, Controller, Delete, Get, Head, Header, HttpCode, Inject, Param, ParseEnumPipe, ParseUUIDPipe, Post, Put, Req, UseGuards,
 } from '@nestjs/common';
 import {
-  ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiParam, ApiTags,
+  ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiConflictResponse, ApiCreatedResponse, ApiForbiddenResponse,
+  ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiParam, ApiTags, ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { Public, type AuthenticatedRequest } from './access-token.guard.js';
 import { AccountWorkflows, type RegistrationRequest } from './account-workflows.js';
+import { namedSchema } from '../openapi.js';
 
 @ApiTags('Account workflows')
 @Controller()
@@ -27,7 +29,21 @@ export class AccountWorkflowsController {
   @Get('registration-requests')
   @Header('Cache-Control', 'no-store')
   @ApiBearerAuth()
-  @ApiOkResponse({ description: 'Registration requests within the caller’s scope.' })
+  @ApiOkResponse({ schema: {
+    type: 'array', items: {
+      type: 'object', required: ['id', 'userId', 'ownerId', 'fullName', 'role', 'status', 'createdAt'],
+      properties: {
+        ...namedSchema('fullName').properties,
+        userId: { type: 'string', format: 'uuid' },
+        ownerId: { type: 'string', format: 'uuid' },
+        role: { type: 'string', enum: ['student', 'parent'] },
+        status: { type: 'string', enum: ['pending', 'approved', 'rejected'] },
+        createdAt: { type: 'string', format: 'date-time' },
+      },
+    },
+  } })
+  @ApiUnauthorizedResponse({ description: 'An active session is required.' })
+  @ApiForbiddenResponse({ description: 'The current roles do not grant access to registration requests.' })
   list(@Req() request: AuthenticatedRequest): Promise<RegistrationRequest[]> {
     return this.workflows.listRegistrations(request.auth.userId);
   }
@@ -37,6 +53,9 @@ export class AccountWorkflowsController {
   @HttpCode(204)
   @ApiBearerAuth()
   @ApiNoContentResponse()
+  @ApiForbiddenResponse({ description: 'The caller cannot review this request.' })
+  @ApiNotFoundResponse({ description: 'Registration request or applicant not found.' })
+  @ApiConflictResponse({ description: 'The request has already been reviewed.' })
   approve(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.workflows.reviewRegistration(request.auth.userId, id, 'approve');
   }
@@ -46,6 +65,9 @@ export class AccountWorkflowsController {
   @HttpCode(204)
   @ApiBearerAuth()
   @ApiNoContentResponse()
+  @ApiForbiddenResponse({ description: 'The caller cannot review this request.' })
+  @ApiNotFoundResponse({ description: 'Registration request not found.' })
+  @ApiConflictResponse({ description: 'The request has already been reviewed.' })
   reject(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string) {
     return this.workflows.reviewRegistration(request.auth.userId, id, 'reject');
   }
@@ -89,6 +111,10 @@ export class AccountWorkflowsController {
   @ApiBearerAuth()
   @ApiParam({ name: 'members', enum: ['students', 'tutors'] })
   @ApiNoContentResponse()
+  @ApiBadRequestResponse({ description: 'Invalid identifiers or ineligible member.' })
+  @ApiUnauthorizedResponse({ description: 'An active session is required.' })
+  @ApiForbiddenResponse({ description: 'The caller cannot add this member. A tutor needs a direct pupil link and a teaching assignment in the group.' })
+  @ApiNotFoundResponse({ description: 'Group or account not found.' })
   addMember(
     @Req() request: AuthenticatedRequest,
     @Param('classId', ParseUUIDPipe) classId: string,
@@ -104,6 +130,10 @@ export class AccountWorkflowsController {
   @ApiBearerAuth()
   @ApiParam({ name: 'members', enum: ['students', 'tutors'] })
   @ApiNoContentResponse()
+  @ApiBadRequestResponse({ description: 'Invalid group, account or membership type.' })
+  @ApiUnauthorizedResponse({ description: 'An active session is required.' })
+  @ApiForbiddenResponse({ description: 'The caller cannot remove this member.' })
+  @ApiNotFoundResponse({ description: 'Group or account not found.' })
   removeMember(
     @Req() request: AuthenticatedRequest,
     @Param('classId', ParseUUIDPipe) classId: string,

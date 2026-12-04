@@ -7,6 +7,7 @@ import {
   ApiNotFoundResponse, ApiOkResponse, ApiTags, ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
 import type { AuthenticatedRequest } from '../auth/access-token.guard.js';
+import { namedSchema } from '../openapi.js';
 import { GroupsService, type GroupCard, type GroupDirectory, type GroupSummary } from './groups.service.js';
 
 @ApiTags('Groups')
@@ -29,7 +30,15 @@ export class GroupsController {
   /** Lists groups visible to the current account. */
   @Get()
   @Header('Cache-Control', 'no-store')
-  @ApiOkResponse({ description: 'Visible groups, management permissions and eligible teachers for administrators.' })
+  @ApiOkResponse({ schema: {
+    type: 'object', required: ['groups', 'canCreate', 'canAssignTutors', 'tutorCandidates'],
+    properties: {
+      groups: { type: 'array', items: namedSchema('name') },
+      canCreate: { type: 'boolean' },
+      canAssignTutors: { type: 'boolean' },
+      tutorCandidates: { type: 'array', items: namedSchema('fullName'), description: 'Eligible teachers for administrators.' },
+    },
+  } })
   list(@Req() request: AuthenticatedRequest): Promise<GroupDirectory> {
     return this.groups.list(request.auth.userId);
   }
@@ -37,7 +46,16 @@ export class GroupsController {
   /** Reads the group card and any roster available to the current account. */
   @Get(':id')
   @Header('Cache-Control', 'no-store')
-  @ApiOkResponse({ description: 'Group card with teachers, roster and eligible pupils within the caller’s scope.' })
+  @ApiOkResponse({ schema: {
+    type: 'object', required: ['id', 'name', 'tutors', 'students', 'studentCandidates', 'canManage'],
+    properties: {
+      ...namedSchema('name').properties,
+      tutors: { type: 'array', items: namedSchema('fullName') },
+      students: { type: 'array', items: namedSchema('fullName'), description: 'Active roster for group managers.' },
+      studentCandidates: { type: 'array', items: namedSchema('fullName'), description: 'Eligible pupils the caller can add.' },
+      canManage: { type: 'boolean' },
+    },
+  } })
   @ApiNotFoundResponse({ description: 'Group not found.' })
   get(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string): Promise<GroupCard> {
     return this.groups.get(request.auth.userId, id);
@@ -49,10 +67,10 @@ export class GroupsController {
     type: 'object', required: ['name'], additionalProperties: false,
     properties: {
       name: { type: 'string', minLength: 1, maxLength: 255 },
-      tutorId: { type: 'string', format: 'uuid', description: 'Required for administrators.' },
+      tutorId: { type: 'string', format: 'uuid', description: 'Required for administrators without a tutor role. Tutors can assign themselves.' },
     },
   } })
-  @ApiCreatedResponse({ description: 'The created group as { id, name }.' })
+  @ApiCreatedResponse({ description: 'The created group.', schema: namedSchema('name') })
   @ApiBadRequestResponse({ description: 'Invalid group name or teacher.' })
   @ApiNotFoundResponse({ description: 'Teacher not found.' })
   create(
