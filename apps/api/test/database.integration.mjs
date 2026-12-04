@@ -9,6 +9,7 @@ import { AuthService, ArgonPasswordHasher } from '../dist/auth/auth.service.js';
 import { checkAudit } from './audit.integration.mjs';
 import { checkUserManagement } from './users.integration.mjs';
 import { checkStudents } from './students.integration.mjs';
+import { checkMaterials } from './materials.integration.mjs';
 import { JwtService } from '@nestjs/jwt';
 
 const env = {
@@ -26,10 +27,12 @@ await admin.connect();
 try {
   await admin.query(`CREATE SCHEMA "${schema}"`);
   const schemaOptions = { schema, extra: { options: `-c search_path=${schema}` } };
-  const legacySource = new DataSource({ ...options, ...schemaOptions, migrations: options.migrations.slice(0, 4) });
+  const legacySource = new DataSource({ ...options, ...schemaOptions, migrations: options.migrations.slice(0, 6) });
+  const stageThreeClassId = randomUUID();
   await legacySource.initialize();
   try {
     await legacySource.runMigrations();
+    await legacySource.query("INSERT INTO classes (id, name) VALUES ($1, 'Stage three')", [stageThreeClassId]);
   } finally { await legacySource.destroy(); }
 
   const dataSource = new DataSource({ ...databaseOptions(env, true), ...schemaOptions });
@@ -39,6 +42,7 @@ try {
     const roles = await dataSource.query('SELECT name FROM roles ORDER BY name');
     assert.deepEqual(roles.map((role) => role.name), ['admin', 'parent', 'student', 'tech_admin', 'tutor']);
     const users = await dataSource.query(`INSERT INTO users (email, password_hash, full_name) VALUES ('a@example.test', 'hash', 'Tutor'), ('b@example.test', 'hash', 'Tutor 2'), ('c@example.test', 'hash', 'Student') RETURNING id`);
+    await checkMaterials(dataSource, users[0].id, users[2].id, stageThreeClassId);
     await dataSource.query("INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE name='tutor'", [users[0].id]);
     const codes = await dataSource.query('SELECT id, connection_code FROM users ORDER BY email');
     assert.equal(new Set(codes.map((user) => user.connection_code)).size, 3);
@@ -143,6 +147,9 @@ try {
     await auth.login({ email: updated.email, password: 'Example123' });
     await auth.logout({ refreshToken: profileTokens.refreshToken });
     await assert.rejects(auth.updateOwnProfile(sub, profileSession.sessionId, updated), { status: 401 });
+    await dataSource.undoLastMigration();
+    assert.deepEqual(await dataSource.query("SELECT to_regclass('materials') AS name"), [{ name: null }]);
+    assert.deepEqual(await dataSource.query('SELECT name FROM classes WHERE id=$1', [stageThreeClassId]), [{ name: 'Stage three' }]);
     await dataSource.undoLastMigration();
     await dataSource.undoLastMigration();
     await dataSource.undoLastMigration();

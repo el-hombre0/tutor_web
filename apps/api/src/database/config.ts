@@ -8,10 +8,11 @@ import { UserBlocking1730000000003 } from './migrations/1730000000003-user-block
 
 import { Audit1730000000004 } from './migrations/1730000000004-audit.js';
 import { StudentArchive1730000000005 } from './migrations/1730000000005-student-archive.js';
+import { MaterialLibrary1730000000006 } from './migrations/1730000000006-material-library.js';
 
 /** Builds PostgreSQL configuration with optional startup migrations. */
 export function databaseOptions(env: NodeJS.ProcessEnv, migrationsRun = false): DataSourceOptions {
   const port = Number(env.POSTGRES_PORT ?? 5432);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('Invalid POSTGRES_PORT');
-  return { type: 'postgres', host: env.POSTGRES_HOST ?? '127.0.0.1', port, username: env.POSTGRES_USER, password: env.POSTGRES_PASSWORD, database: env.POSTGRES_DB, entities: [UserEntity, RoleEntity, TutorStudentEntity, SchoolClassEntity, RefreshSessionEntity], migrations: [InitialSchema1730000000000, Auth1730000000001, UserCodes1730000000002, UserBlocking1730000000003, Audit1730000000004, StudentArchive1730000000005], synchronize: false, migrationsRun };
+  return { type: 'postgres', host: env.POSTGRES_HOST ?? '127.0.0.1', port, username: env.POSTGRES_USER, password: env.POSTGRES_PASSWORD, database: env.POSTGRES_DB, entities: [UserEntity, RoleEntity, TutorStudentEntity, SchoolClassEntity, RefreshSessionEntity], migrations: [InitialSchema1730000000000, Auth1730000000001, UserCodes1730000000002, UserBlocking1730000000003, Audit1730000000004, StudentArchive1730000000005, MaterialLibrary1730000000006], synchronize: false, migrationsRun };
 }
