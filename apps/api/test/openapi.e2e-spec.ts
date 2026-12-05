@@ -189,13 +189,22 @@ describe('OpenAPI (e2e)', () => {
       expect(upload.responses).toHaveProperty('415');
     }
     for (const operation of [
-      paths['/materials'].get, paths['/materials'].post, paths['/materials/{id}'].get, paths['/materials/{id}/file'].get,
+      paths['/materials'].get, paths['/materials'].post, paths['/materials/{id}'].get, paths['/materials/{id}/file/link'].get,
+      paths['/materials/{id}/versions/{versionId}/file/link'].get,
       paths['/materials/{id}/versions/{versionId}/file'].get, paths['/materials/{id}/grants'].get,
       paths['/materials/{id}/grants/{target}/{granteeId}/{action}'].put,
       paths['/materials/{id}/grants/{target}/{granteeId}/{action}'].delete,
     ]) {
       expect(operation.security).toEqual([{ bearer: [] }]);
     }
+    expect(paths['/materials/{id}/file/link'].get.responses[200].content['application/json'].schema.required)
+      .toEqual(['url', 'expiresAt']);
+    expect(paths['/materials/{id}/file/link'].get.parameters.map((parameter: { name: string }) => parameter.name))
+      .toEqual(['id']);
+    expect(paths['/materials/{id}/versions/{versionId}/file/link'].get.parameters.map((parameter: { name: string }) => parameter.name))
+      .toEqual(['id', 'versionId']);
+    expect(paths['/materials/{id}/versions/{versionId}/file'].get.parameters)
+      .toEqual(expect.arrayContaining([expect.objectContaining({ name: 'signature', in: 'query', required: true })]));
     expect(paths['/materials'].get.responses[200].content['application/json'].schema.required).toEqual(['materials', 'total']);
     const membership = paths['/classes/{classId}/{members}/{id}'];
     for (const operation of [membership.put, membership.delete]) {

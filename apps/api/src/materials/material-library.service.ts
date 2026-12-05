@@ -1,8 +1,9 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
+import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Readable } from 'node:stream';
 import { DataSource } from 'typeorm';
 import { activeRoles } from '../auth/account-access.js';
+import { accessSecret, type AuthenticatedSession } from '../auth/auth.service.js';
 import {
   assertMaterialAccess, materialActorSql, materialPermissionSql, requireMaterialPermission, type MaterialGrant,
 } from './material-access.js';
@@ -39,6 +40,11 @@ export interface MaterialPage {
 
 export interface MaterialDownload extends MaterialFile {
   stream: Readable;
+}
+
+export interface MaterialDownloadLink {
+  url: string;
+  expiresAt: string;
 }
 
 export interface PublishedMaterialVersion {
@@ -108,13 +114,49 @@ export class MaterialLibrary {
     return { ...card, createdAt: card.createdAt.toISOString() };
   }
 
-  /** Opens a current or historical attachment only after checking download permission on its material. */
-  async download(userId: string, materialId: string, versionId?: string): Promise<MaterialDownload> {
+  /** Issues a two-minute download URL for a resolved version and the active session. */
+  async downloadLink(session: AuthenticatedSession, materialId: string, versionId?: string): Promise<MaterialDownloadLink> {
+    const file = await this.attachment(session.userId, materialId, versionId);
+    const expires = Date.now() + 120_000;
+    const signature = signDownload(session, materialId, file.versionId, expires).toString('hex');
+    return {
+      url: `/materials/${materialId}/versions/${file.versionId}/file?expires=${expires}&signature=${signature}`,
+      expiresAt: new Date(expires).toISOString(),
+    };
+  }
+
+  /** Verifies the URL and checks current download permission before opening private storage. */
+  async download(
+    session: AuthenticatedSession, materialId: string, versionId: string, expires: unknown, signature: unknown,
+  ): Promise<MaterialDownload> {
+    if (typeof expires !== 'string' || !/^[1-9]\d{0,14}$/.test(expires) ||
+        typeof signature !== 'string' || !/^[0-9a-f]{64}$/.test(signature)) {
+      throw new ForbiddenException('Недействительная ссылка на скачивание');
+    }
+    const deadline = Number(expires);
+    if (deadline <= Date.now() ||
+        !timingSafeEqual(Buffer.from(signature, 'hex'), signDownload(session, materialId, versionId, deadline))) {
+      throw new ForbiddenException('Недействительная ссылка на скачивание');
+    }
+
+    const { key, name, mediaType, sizeBytes } = await this.attachment(session.userId, materialId, versionId);
+    try {
+      return { name, mediaType, sizeBytes, stream: await this.storage.read(key) };
+    } catch (error) {
+      if (typeof error === 'object' && error && 'code' in error && error.code === 'ENOENT') {
+        throw new NotFoundException('Вложение не найдено');
+      }
+      throw error;
+    }
+  }
+
+  private async attachment(userId: string, materialId: string, versionId?: string) {
     const [row]: {
-      allowed: boolean; storage_key: string | null; original_name: string; media_type: string; size_bytes: string;
+      allowed: boolean; version_id: string; storage_key: string | null;
+      original_name: string; media_type: string; size_bytes: string;
     }[] = await this.db.query(
       `${materialActorSql()}
-       SELECT permission.allowed, f.storage_key, f.original_name, f.media_type, f.size_bytes
+       SELECT permission.allowed, v.id AS version_id, f.storage_key, f.original_name, f.media_type, f.size_bytes
        FROM materials m
        CROSS JOIN LATERAL (SELECT ${materialPermissionSql('download')} AS allowed) permission
        LEFT JOIN material_versions v ON permission.allowed AND v.material_id=m.id AND v.id=COALESCE($3::uuid, m.current_version_id)
@@ -123,17 +165,10 @@ export class MaterialLibrary {
     );
     const file = requireMaterialPermission(row);
     if (!file.storage_key) throw new NotFoundException('Вложение не найдено');
-    try {
-      return {
-        name: file.original_name, mediaType: file.media_type, sizeBytes: Number(file.size_bytes),
-        stream: await this.storage.read(file.storage_key),
-      };
-    } catch (error) {
-      if (typeof error === 'object' && error && 'code' in error && error.code === 'ENOENT') {
-        throw new NotFoundException('Вложение не найдено');
-      }
-      throw error;
-    }
+    return {
+      versionId: file.version_id, key: file.storage_key, name: file.original_name,
+      mediaType: file.media_type, sizeBytes: Number(file.size_bytes),
+    };
   }
 
   /** Lists explicit grants for the material owner. */
@@ -172,6 +207,13 @@ export class MaterialLibrary {
       }
     });
   }
+}
+
+function signDownload(session: AuthenticatedSession, materialId: string, versionId: string, deadline: number): Buffer {
+  const key = createHmac('sha256', accessSecret()).update('materials:download:v1').digest();
+  return createHmac('sha256', key)
+    .update(JSON.stringify([session.userId, session.sessionId, materialId, versionId, deadline]))
+    .digest();
 }
 
 /** Inserts the private material header inside the transaction that creates its first version. */

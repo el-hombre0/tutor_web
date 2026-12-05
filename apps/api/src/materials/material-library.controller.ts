@@ -9,7 +9,9 @@ import {
 import type { Response } from 'express';
 import type { AuthenticatedRequest } from '../auth/access-token.guard.js';
 import type { MaterialGrant } from './material-access.js';
-import { MaterialLibrary, type MaterialCard, type MaterialPage, type PublishedMaterialVersion } from './material-library.service.js';
+import {
+  MaterialLibrary, type MaterialCard, type MaterialDownloadLink, type MaterialPage, type PublishedMaterialVersion,
+} from './material-library.service.js';
 
 @ApiTags('Materials')
 @ApiBearerAuth()
@@ -18,7 +20,7 @@ import { MaterialLibrary, type MaterialCard, type MaterialPage, type PublishedMa
 @Controller('materials')
 export class MaterialLibraryController {
   constructor(
-    @Inject(MaterialLibrary) private readonly library: Pick<MaterialLibrary, 'create' | 'list' | 'get' | 'download' | 'grants' | 'setGrant'>,
+    @Inject(MaterialLibrary) private readonly library: Pick<MaterialLibrary, 'create' | 'list' | 'get' | 'downloadLink' | 'download' | 'grants' | 'setGrant'>,
   ) {}
 
   /** Creates a private material with a text version. */
@@ -82,18 +84,44 @@ export class MaterialLibraryController {
     return this.library.get(request.auth.userId, id);
   }
 
-  /** Streams the current or explicitly selected attachment after an authorization check. */
-  @Get([':id/file', ':id/versions/:versionId/file'])
+  /** Issues a signed URL for the current attachment. */
+  @Get(':id/file/link')
+  @Header('Cache-Control', 'no-store')
+  @ApiOkResponse({ schema: downloadLinkSchema() })
+  @ApiForbiddenResponse({ description: 'The current account cannot download this attachment.' })
+  @ApiNotFoundResponse({ description: 'Material or attachment not found.' })
+  downloadLink(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string): Promise<MaterialDownloadLink> {
+    return this.library.downloadLink(request.auth, id);
+  }
+
+  /** Issues a signed URL for an explicitly selected version. */
+  @Get(':id/versions/:versionId/file/link')
+  @Header('Cache-Control', 'no-store')
+  @ApiOkResponse({ schema: downloadLinkSchema() })
+  @ApiForbiddenResponse({ description: 'The current account cannot download this attachment.' })
+  @ApiNotFoundResponse({ description: 'Material or attachment not found.' })
+  versionDownloadLink(
+    @Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string,
+    @Param('versionId', ParseUUIDPipe) versionId: string,
+  ): Promise<MaterialDownloadLink> {
+    return this.library.downloadLink(request.auth, id, versionId);
+  }
+
+  /** Streams the signed version after checking the active session and current permission. */
+  @Get(':id/versions/:versionId/file')
   @Header('Cache-Control', 'no-store')
   @Header('X-Content-Type-Options', 'nosniff')
+  @ApiQuery({ name: 'expires', schema: { type: 'string', description: 'Signed expiry in Unix milliseconds.' } })
+  @ApiQuery({ name: 'signature', schema: { type: 'string' } })
   @ApiOkResponse({ description: 'Binary attachment with its saved media type.' })
-  @ApiForbiddenResponse({ description: 'The current account cannot download this attachment.' })
+  @ApiForbiddenResponse({ description: 'Invalid or expired link, or missing download permission.' })
   @ApiNotFoundResponse({ description: 'Material or attachment not found.' })
   async download(
     @Req() request: AuthenticatedRequest, @Res({ passthrough: true }) response: Response,
-    @Param('id', ParseUUIDPipe) id: string, @Param('versionId', new ParseUUIDPipe({ optional: true })) versionId?: string,
+    @Param('id', ParseUUIDPipe) id: string, @Param('versionId', ParseUUIDPipe) versionId: string,
+    @Query('expires') expires: unknown, @Query('signature') signature: unknown,
   ): Promise<StreamableFile> {
-    const file = await this.library.download(request.auth.userId, id, versionId);
+    const file = await this.library.download(request.auth, id, versionId, expires, signature);
     response.attachment(file.name);
     response.setHeader('Content-Type', file.mediaType);
     return new StreamableFile(file.stream, { length: file.sizeBytes });
@@ -141,6 +169,13 @@ export class MaterialLibraryController {
   ): Promise<void> {
     return this.library.setGrant(request.auth.userId, id, parseGrant(target, granteeId, action), false);
   }
+}
+
+function downloadLinkSchema() {
+  return { type: 'object', required: ['url', 'expiresAt'], properties: {
+    url: { type: 'string', description: 'Download path relative to the API origin.' },
+    expiresAt: { type: 'string', format: 'date-time' },
+  } };
 }
 
 function pageNumber(value: unknown, fallback: number, min: number, max: number): number {

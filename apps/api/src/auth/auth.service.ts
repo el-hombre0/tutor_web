@@ -222,7 +222,8 @@ export class AuthService {
   }
 }
 
-function accessSecret(): string {
+/** Returns the configured secret used to sign access tokens. */
+export function accessSecret(): string {
   const secret = process.env.JWT_ACCESS_SECRET;
   if (!secret || secret.length < 32) throw new Error('JWT_ACCESS_SECRET must contain at least 32 characters');
   return secret;

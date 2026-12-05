@@ -37,6 +37,8 @@ export async function checkMaterialUploads(db, owner, student, group) {
     }
     const ownerToken = await token(owner);
     const studentToken = await token(student);
+    const otherStudentToken = await token(student);
+    const { sid: studentSession } = jwt.decode(studentToken);
     const pdf = Buffer.from('%PDF-1.7\n' + ' '.repeat(17) + '%%EOF\n');
     assert.equal(pdf.length, 32);
     function headers(auth = ownerToken, name = 'lesson.pdf', type = 'application/pdf') {
@@ -132,7 +134,7 @@ export async function checkMaterialUploads(db, owner, student, group) {
     assert.equal((await current()).current_version_id, versions[1].versionId);
     await db.query('DELETE FROM class_students WHERE class_id=$1 AND student_id=$2', [group, student]);
     assert.equal((await post(path, pdf, headers(studentToken))).status, 403);
-    await checkMaterialLibrary({ db, base, ownerToken, studentToken, student, group, first, pdf });
+    await checkMaterialLibrary({ db, base, ownerToken, studentToken, otherStudentToken, studentSession, student, group, first, pdf });
   } finally {
     await app?.close();
     await rm(root, { recursive: true, force: true });
