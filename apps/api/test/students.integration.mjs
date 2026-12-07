@@ -270,6 +270,41 @@ export async function checkStudents(db, auth) {
     await api.delete(springPath + '/students/' + both.id).set(tutorHeaders).expect(204);
     await api.get(springPath).set(await bearer(both)).expect(403);
 
+    const participantsPath = springPath + '/participants';
+    const candidates = (await api.get(participantsPath).set(tutorHeaders).expect(200).expect('Cache-Control', 'no-store')).body;
+    assert.deepEqual(sorted(candidates.students.candidates.map(({ id }) => id)), sorted([direct.id, both.id]));
+    assert.deepEqual(sorted(candidates.groups.candidates.map(({ id }) => id)), sorted([group.id, emptyGroup.id]));
+    for (const headers of [adminHeaders, techHeaders]) {
+      const { body } = await api.get(participantsPath).set(headers).expect(200);
+      assert.ok(body.students.candidates.some(({ id }) => id === foreign.id));
+      assert.ok(body.groups.candidates.some(({ id }) => id === hiddenGroup.id));
+    }
+    await api.get(modulePath + '/participants').set(enrolledHeaders).expect(403);
+    await api.get(participantsPath).set(otherHeaders).expect(403);
+    await api.put(springPath + '/students/' + direct.id).set(tutorHeaders).expect(204);
+    await api.patch(springPath + '/students/' + direct.id).set(tutorHeaders).send({ replacementId: foreign.id }).expect(403);
+    await api.patch(springPath + '/students/' + direct.id).set(tutorHeaders).send({ replacementId: direct.id }).expect(400);
+    assert.deepEqual((await api.get(participantsPath).set(tutorHeaders).expect(200)).body.students.linked.map(({ id }) => id), [direct.id]);
+    await api.patch(springPath + '/students/' + direct.id).set(tutorHeaders).send({ replacementId: both.id }).expect(204);
+    await api.patch(springPath + '/students/' + direct.id).set(adminHeaders).send({ replacementId: foreign.id }).expect(409);
+    assert.deepEqual((await api.get(participantsPath).set(tutorHeaders).expect(200)).body.students.linked.map(({ id }) => id), [both.id]);
+    assert.deepEqual(await db.query('SELECT id FROM classes WHERE individual_student_id=$1', [foreign.id]), []);
+    await api.get(modulePath).set(directHeaders).expect(200);
+    await api.get(springPath).set(directHeaders).expect(403);
+    await api.delete(springPath + '/students/' + both.id).set(techHeaders).expect(204);
+
+    await api.put(springPath + '/groups/' + group.id).set(adminHeaders).expect(204);
+    await api.put(springPath + '/groups/' + hiddenGroup.id).set(techHeaders).expect(204);
+    await api.patch(springPath + '/groups/' + group.id).set(adminHeaders).send({ replacementId: hiddenGroup.id }).expect(409);
+    await api.patch(springPath + '/groups/' + group.id).set(techHeaders).send({ replacementId: emptyGroup.id }).expect(204);
+    const edited = (await api.get(participantsPath).set(techHeaders).expect(200)).body;
+    assert.deepEqual(sorted(edited.groups.linked.map(({ id }) => id)), sorted([emptyGroup.id, hiddenGroup.id]));
+    assert.deepEqual(edited.students.linked, []);
+    assert.deepEqual(await db.query('SELECT module_id FROM module_groups WHERE class_id=$1', [group.id]), [{ module_id: module.id }]);
+    assert.equal((await db.query('SELECT count(*)::int AS count FROM class_students WHERE class_id=$1', [group.id]))[0].count, 2);
+    await api.delete(springPath + '/groups/' + emptyGroup.id).set(tutorHeaders).expect(204);
+    await api.delete(springPath + '/groups/' + hiddenGroup.id).set(adminHeaders).expect(204);
+
     await db.query('UPDATE users SET student_archived_at = now() WHERE id = $1', [groupOnly.id]);
     assert.deepEqual(ids(await api.get('/students?status=archived').set(tutorHeaders).expect(200)), [groupOnly.id]);
     assert.deepEqual(ids(await api.get('/students?groupId=' + group.id).set(tutorHeaders).expect(200)), [both.id]);

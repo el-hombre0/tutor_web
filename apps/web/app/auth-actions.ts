@@ -66,7 +66,16 @@ type ModuleOperationFailure =
   | { kind: 'expired' | 'forbidden' }
   | { kind: 'error'; message: string };
 type ModuleReadFailure = ModuleOperationFailure | { kind: 'not-found' };
-export type ModuleResult = { kind: 'module'; module: ModuleSummary; roster: ModuleRoster } | ModuleReadFailure;
+type ModuleParticipantKind = 'students' | 'groups';
+export interface ModuleParticipantOptions { linked: StudentGroup[]; candidates: StudentGroup[] }
+export type ModuleParticipants = Record<ModuleParticipantKind, ModuleParticipantOptions>;
+export type ModuleParticipantChange = { kind: ModuleParticipantKind; participantId: string } & (
+  { type: 'add' | 'remove' } | { type: 'replace'; replacementId: string }
+);
+export type ModuleResult = {
+  kind: 'module'; module: ModuleSummary; roster: ModuleRoster;
+  participants: ModuleParticipants | null; participantError: boolean;
+} | ModuleReadFailure;
 export interface ModuleCreationOptions {
   defaultTeacherId: string;
   canAssignTeacher: boolean;
@@ -352,7 +361,31 @@ export async function moduleAction(id: string): Promise<ModuleResult> {
   if (card.kind !== 'ok') return card;
   const roster = await readModulePart<ModuleRoster>(`${path}/roster`);
   if (roster.kind !== 'ok') return roster;
-  return { kind: 'module', module: card.data, roster: roster.data };
+  const participants = await readModulePart<ModuleParticipants>(`${path}/participants`);
+  if (participants.kind === 'expired' || participants.kind === 'not-found') return participants;
+  return {
+    kind: 'module', module: card.data, roster: roster.data,
+    participants: participants.kind === 'ok' ? participants.data : null,
+    participantError: participants.kind === 'error',
+  };
+}
+
+/** Applies an enrollment change to the selected module using the active session. */
+export async function changeModuleParticipant(id: string, change: ModuleParticipantChange): Promise<WorkflowResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  const invalid = { kind: 'error', message: 'Выберите ученика или группу.' } as const;
+  if (!isUuid(id) || !change || (change.kind !== 'groups' && change.kind !== 'students') || !isUuid(change.participantId)) {
+    return invalid;
+  }
+  const path = `/modules/${id}/${change.kind}/${change.participantId}`;
+  switch (change.type) {
+    case 'add': return workflowResult(await workflowRequest(path, 'PUT'));
+    case 'remove': return workflowResult(await workflowRequest(path, 'DELETE'));
+    case 'replace':
+      if (!isUuid(change.replacementId)) return invalid;
+      return workflowResult(await workflowRequest(path, 'PATCH', { replacementId: change.replacementId }));
+    default: return invalid;
+  }
 }
 
 async function readModulePart<T>(path: string): Promise<{ kind: 'ok'; data: T } | ModuleReadFailure> {

@@ -1,8 +1,8 @@
-import { BadRequestException, Body, Controller, Delete, Get, Head, Header, HttpCode, Inject, Param, ParseEnumPipe, ParseUUIDPipe, Post, Put, Req } from '@nestjs/common';
-import { ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
+import { BadRequestException, Body, Controller, Delete, Get, Head, Header, HttpCode, Inject, Param, ParseEnumPipe, ParseUUIDPipe, Patch, Post, Put, Req } from '@nestjs/common';
+import { ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiConflictResponse, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { AuthenticatedRequest } from '../auth/access-token.guard.js';
 import { namedSchema } from '../openapi.js';
-import { SubjectModules, type ModuleCard, type ModuleCreationOptions, type ModuleDetails, type ModuleRoster, type NewModule, type ParticipantType, type StudentModuleSummary } from './subject-modules.service.js';
+import { SubjectModules, type ModuleCard, type ModuleCreationOptions, type ModuleDetails, type ModuleParticipants, type ModuleRoster, type NewModule, type ParticipantType, type StudentModuleSummary } from './subject-modules.service.js';
 
 @ApiTags('Subject modules')
 @ApiBearerAuth()
@@ -13,7 +13,7 @@ export class SubjectModulesController {
   constructor(
     @Inject(SubjectModules) private readonly modules: Pick<SubjectModules,
       'requireTechnicalLookup' | 'listForStudent' | 'requireListAccess' | 'list' | 'creationOptions'
-      | 'requireAction' | 'roster' | 'create' | 'assignTeacher' | 'setParticipant'>,
+      | 'requireAction' | 'roster' | 'participants' | 'create' | 'assignTeacher' | 'setParticipant' | 'replaceParticipant'>,
   ) {}
 
   /** Checks the technical lookup independently of the pupil directory. */
@@ -99,6 +99,18 @@ export class SubjectModulesController {
     return this.modules.roster(request.auth.userId, id);
   }
 
+  /** Lists the module's enrollment sources and eligible candidates. */
+  @Get('modules/:id/participants')
+  @Header('Cache-Control', 'no-store')
+  @ApiOkResponse({ schema: {
+    type: 'object', required: ['students', 'groups'],
+    properties: { students: participantOptionsSchema(), groups: participantOptionsSchema() },
+  } })
+  @ApiNotFoundResponse({ description: 'Module not found.' })
+  participants(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string): Promise<ModuleParticipants> {
+    return this.modules.participants(request.auth.userId, id);
+  }
+
   /** Creates a module led by the actor or an eligible teacher selected by staff. */
   @Post('modules')
   @ApiBody({ schema: {
@@ -160,6 +172,27 @@ export class SubjectModulesController {
   ): Promise<void> {
     return this.modules.setParticipant(request.auth.userId, id, target, participantId, false);
   }
+
+  /** Replaces a single enrollment source with another source of the same kind. */
+  @Patch('modules/:id/:participants/:participantId')
+  @HttpCode(204)
+  @ApiParam({ name: 'participants', enum: ['groups', 'students'] })
+  @ApiBody({ schema: {
+    type: 'object', required: ['replacementId'],
+    properties: { replacementId: { type: 'string', format: 'uuid' } },
+  } })
+  @ApiNoContentResponse()
+  @ApiBadRequestResponse({ description: 'Invalid replacement.' })
+  @ApiNotFoundResponse({ description: 'Module or eligible replacement not found.' })
+  @ApiConflictResponse({ description: 'The current link changed or the replacement is already linked.' })
+  replaceParticipant(
+    @Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string,
+    @Param('participants', new ParseEnumPipe({ groups: 'groups', students: 'students' })) target: ParticipantType,
+    @Param('participantId', ParseUUIDPipe) participantId: string,
+    @Body('replacementId', ParseUUIDPipe) replacementId: string,
+  ): Promise<void> {
+    return this.modules.replaceParticipant(request.auth.userId, id, target, participantId, replacementId);
+  }
 }
 
 async function parseModule(input: unknown): Promise<NewModule> {
@@ -215,4 +248,9 @@ function detailsSchema() {
 
 function rosterNameSchema() {
   return { type: 'object', required: ['fullName'], properties: { fullName: { type: 'string' } } };
+}
+
+function participantOptionsSchema() {
+  const entries = { type: 'array', items: namedSchema('name') };
+  return { type: 'object', required: ['linked', 'candidates'], properties: { linked: entries, candidates: entries } };
 }

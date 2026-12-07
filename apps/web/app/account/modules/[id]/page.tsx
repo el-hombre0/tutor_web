@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { moduleAction, type ModuleResult } from '@/app/auth-actions';
 import { Button } from '@/components/ui/button';
 import { withSessionLock } from '@/lib/session-lock';
+import { ParticipantEditor } from './participants';
 
 /** Displays the selected module and its current participants. */
 export default function ModulePage({ params }: { params: Promise<{ id: string }> }) {
@@ -57,6 +58,8 @@ function ModuleContent({ id }: { id: string }) {
         <h1 className="break-words font-serif text-4xl tracking-tight sm:text-5xl">{subject}</h1>
         <p className="text-sm text-[#50655b]">{period} · {teacher.fullName}</p>
       </header>
+      {result.participants && <ParticipantEditor id={id} participants={result.participants} onRefresh={setResult} />}
+      {result.participantError && <p role="alert">Не удалось загрузить данные для управления составом.</p>}
       <div className="grid items-start gap-4 sm:grid-cols-2">
         <Roster title="Все участники" names={result.roster.participants} empty="Других участников пока нет." />
         <Roster title="Мои одногруппники" names={result.roster.groupmates} empty="Одногруппников в этом модуле нет." />

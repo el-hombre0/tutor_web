@@ -1,12 +1,15 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { DataSource } from 'typeorm';
-import { auditMutation } from '../audit/audit.js';
+import { auditMutation, recordAudit } from '../audit/audit.js';
 import { activeRoles, lockAccounts } from '../auth/account-access.js';
 import { studentScopeSql } from '../students/students.service.js';
 import { canAccessModule, canChooseModuleTeacher, isModuleStaff, type ModuleAction } from './module-access.js';
 
 type QueryDatabase = Pick<DataSource, 'query'>;
 export type ParticipantType = 'groups' | 'students';
+interface ParticipantOption { id: string; name: string }
+export interface ParticipantOptions { linked: ParticipantOption[]; candidates: ParticipantOption[] }
+export type ModuleParticipants = Record<ParticipantType, ParticipantOptions>;
 export interface ModuleSummary {
   id: string;
   subject: string;
@@ -164,6 +167,31 @@ export class SubjectModules {
     };
   }
 
+  /** Lists linked sources and eligible candidates for a module manager. */
+  async participants(actorId: string, id: string): Promise<ModuleParticipants> {
+    await this.requireAction(actorId, id, { type: 'manageParticipants' });
+    const rows: (ParticipantOption & { kind: ParticipantType; linked: boolean })[] = await this.db.query(
+      `WITH linked_groups AS (
+         SELECT c.id, c.individual_student_id FROM module_groups mg
+         JOIN classes c ON c.id=mg.class_id AND c.deleted_at IS NULL WHERE mg.module_id=$1
+       ), entries AS (
+         SELECT 'groups' AS kind, c.id, c.name, linked.id IS NOT NULL AS linked
+         FROM classes c LEFT JOIN linked_groups linked ON linked.id=c.id
+         WHERE c.type='regular' AND c.deleted_at IS NULL
+           AND (linked.id IS NOT NULL OR $3 OR ${assignedGroupSql()})
+         UNION ALL
+         SELECT 'students', u.id, u.full_name, linked.id IS NOT NULL
+         FROM users u LEFT JOIN linked_groups linked ON linked.individual_student_id=u.id
+         WHERE linked.id IS NOT NULL OR (${activeStudentSql()} AND ($3 OR ${directStudentSql()}))
+       )
+       SELECT * FROM entries ORDER BY name, id`,
+      [id, actorId, isModuleStaff(await activeRoles(this.db, actorId))],
+    );
+    const result: ModuleParticipants = { groups: { linked: [], candidates: [] }, students: { linked: [], candidates: [] } };
+    for (const { kind, linked, ...option } of rows) result[kind][linked ? 'linked' : 'candidates'].push(option);
+    return result;
+  }
+
   /** Creates a module and records the executing account separately from the teacher. */
   async create(actorId: string, input: NewModule): Promise<ModuleDetails> {
     const teacherId = input.teacherId ?? actorId;
@@ -199,19 +227,51 @@ export class SubjectModules {
 
   /** Adds or removes an enrollment source within the actor's current management scope. */
   async setParticipant(actorId: string, id: string, target: ParticipantType, targetId: string, add: boolean): Promise<void> {
+    await this.updateParticipants(actorId, id, target, add ? { addId: targetId } : { removeId: targetId });
+  }
+
+  /** Replaces a linked student or group with an eligible source in the same transaction. */
+  async replaceParticipant(actorId: string, id: string, target: ParticipantType, targetId: string, replacementId: string): Promise<void> {
+    if (targetId.toLowerCase() === replacementId.toLowerCase()) {
+      throw new BadRequestException('Выберите другого ученика или группу');
+    }
+    await this.updateParticipants(actorId, id, target, { addId: replacementId, removeId: targetId });
+  }
+
+  private async updateParticipants(
+    actorId: string, id: string, target: ParticipantType, { addId, removeId }: { addId?: string; removeId?: string },
+  ): Promise<void> {
     const group = target === 'groups';
-    const action = group ? (add ? 'module.group_added' : 'module.group_removed') :
-      (add ? 'module.student_added' : 'module.student_removed');
-    await auditMutation(this.db, { actorId, action, objectType: 'module', objectId: id, relatedId: targetId }, async tx => {
-      await lockAccounts(tx, actorId, ...(group ? [] : [targetId]));
+    const added = group ? 'module.group_added' : 'module.student_added';
+    const removed = group ? 'module.group_removed' : 'module.student_removed';
+    const event = { actorId, objectType: 'module', objectId: id } as const;
+    await auditMutation(this.db, { ...event, action: addId ? added : removed, relatedId: addId ?? removeId }, async tx => {
+      const studentIds = group ? [] : [addId, removeId].filter((value): value is string => value !== undefined);
+      await lockAccounts(tx, actorId, ...studentIds);
       await lockModule(tx, id);
       await this.requireAction(actorId, id, { type: 'manageParticipants' }, tx);
-      if (add) await requireParticipant(tx, actorId, target, targetId);
-      const classId = group ? targetId : await individualGroup(tx, targetId, add);
-      if (!classId) return;
-      await tx.query(add
-        ? 'INSERT INTO module_groups (module_id, class_id) VALUES ($1,$2) ON CONFLICT DO NOTHING'
-        : 'DELETE FROM module_groups WHERE module_id=$1 AND class_id=$2', [id, classId]);
+      if (addId) {
+        await requireParticipant(tx, actorId, target, addId, Boolean(removeId));
+        const classId = group ? addId : await individualGroup(tx, addId, true);
+        const inserted: unknown[] = await tx.query(
+          'INSERT INTO module_groups (module_id, class_id) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING class_id', [id, classId],
+        );
+        if (removeId && !inserted.length) throw new ConflictException('Ученик или группа уже подключены');
+      }
+      if (removeId) {
+        const classId = group ? removeId : await individualGroup(tx, removeId, false);
+        const deleted: unknown[] = await tx.query(
+          `WITH deleted AS (
+             DELETE FROM module_groups mg USING classes c
+             WHERE mg.module_id=$1 AND mg.class_id=$2 AND c.id=mg.class_id AND (NOT $3 OR c.type='regular')
+             RETURNING mg.class_id
+           ) SELECT class_id FROM deleted`, [id, classId ?? null, group && Boolean(addId)],
+        );
+        if (addId) {
+          if (!deleted.length) throw new ConflictException('Исходная привязка больше не действует');
+          await recordAudit(tx, { ...event, action: removed, relatedId: removeId });
+        }
+      }
     });
   }
 }
@@ -229,26 +289,33 @@ async function requireTeacher(db: QueryDatabase, id: string): Promise<void> {
   if (!roles.includes('tutor') && !isModuleStaff(roles)) throw new BadRequestException('Недопустимая роль преподавателя');
 }
 
-async function requireParticipant(db: QueryDatabase, actorId: string, target: ParticipantType, id: string): Promise<void> {
+async function requireParticipant(db: QueryDatabase, actorId: string, target: ParticipantType, id: string, regularGroupOnly: boolean): Promise<void> {
   const [row]: { linked: boolean }[] = target === 'groups'
     ? await db.query(`
-      SELECT CASE WHEN c.individual_student_id IS NULL THEN EXISTS (
-        SELECT 1 FROM class_tutors ct WHERE ct.class_id=c.id AND ct.tutor_id=$2
-      ) ELSE EXISTS (
+      SELECT CASE WHEN c.individual_student_id IS NULL THEN ${assignedGroupSql()} ELSE EXISTS (
         SELECT 1 FROM tutor_students ts WHERE ts.student_id=c.individual_student_id AND ts.tutor_id=$2
       ) END AS linked
-      FROM classes c WHERE c.id=$1 AND c.deleted_at IS NULL AND (c.individual_student_id IS NULL OR EXISTS (
-        SELECT 1 FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id AND r.name='student'
-        WHERE u.id=c.individual_student_id AND u.is_active AND u.blocked_at IS NULL
-          AND u.deleted_at IS NULL AND u.student_archived_at IS NULL
-      )) FOR SHARE`, [id, actorId])
+      FROM classes c WHERE c.id=$1 AND c.deleted_at IS NULL AND (c.individual_student_id IS NULL OR (NOT $3 AND EXISTS (
+        SELECT 1 FROM users u WHERE u.id=c.individual_student_id AND ${activeStudentSql()}
+      ))) FOR SHARE`, [id, actorId, regularGroupOnly])
     : await db.query(`
-      SELECT EXISTS (SELECT 1 FROM tutor_students ts WHERE ts.student_id=u.id AND ts.tutor_id=$2) AS linked
-      FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id AND r.name='student'
-      WHERE u.id=$1 AND u.is_active AND u.blocked_at IS NULL AND u.deleted_at IS NULL AND u.student_archived_at IS NULL`,
+      SELECT ${directStudentSql()} AS linked FROM users u WHERE u.id=$1 AND ${activeStudentSql()}`,
       [id, actorId]);
   if (!row) throw new NotFoundException();
   if (!row.linked && !isModuleStaff(await activeRoles(db, actorId))) throw new ForbiddenException();
+}
+
+function activeStudentSql(): string {
+  return `u.is_active AND u.blocked_at IS NULL AND u.deleted_at IS NULL AND u.student_archived_at IS NULL
+    AND EXISTS (SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id WHERE ur.user_id=u.id AND r.name='student')`;
+}
+
+function directStudentSql(): string {
+  return 'EXISTS (SELECT 1 FROM tutor_students ts WHERE ts.student_id=u.id AND ts.tutor_id=$2)';
+}
+
+function assignedGroupSql(): string {
+  return 'EXISTS (SELECT 1 FROM class_tutors ct WHERE ct.class_id=c.id AND ct.tutor_id=$2)';
 }
 
 async function individualGroup(db: QueryDatabase, studentId: string, add: boolean): Promise<string | undefined> {

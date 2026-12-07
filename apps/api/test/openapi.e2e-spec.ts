@@ -168,6 +168,8 @@ describe('OpenAPI (e2e)', () => {
       paths['/modules/{id}/teacher/{teacherId}'].put,
       paths['/modules/{id}/{participants}/{participantId}'].put,
       paths['/modules/{id}/{participants}/{participantId}'].delete,
+      paths['/modules/{id}/participants'].get,
+      paths['/modules/{id}/{participants}/{participantId}'].patch,
     ]) {
       expect(operation.security).toEqual([{ bearer: [] }]);
       expect(operation.responses).toHaveProperty('403');
