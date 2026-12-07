@@ -24,6 +24,8 @@ import { MaterialLibraryController } from '../src/materials/material-library.con
 import { MaterialLibrary } from '../src/materials/material-library.service.js';
 import { SubjectModulesController } from '../src/subject-modules/subject-modules.controller.js';
 import { SubjectModules } from '../src/subject-modules/subject-modules.service.js';
+import { LessonsController } from '../src/subject-modules/lessons.controller.js';
+import { ModuleLessons } from '../src/subject-modules/lessons.service.js';
 
 describe('OpenAPI (e2e)', () => {
   let app: INestApplication | undefined;
@@ -34,7 +36,7 @@ describe('OpenAPI (e2e)', () => {
 
   it('serves Swagger UI and documents the contracts for all API routes', async () => {
     const module = await Test.createTestingModule({
-      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController, GroupsController, MaterialsController, MaterialLibraryController, SubjectModulesController],
+      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController, GroupsController, MaterialsController, MaterialLibraryController, LessonsController, SubjectModulesController],
       providers: [
         { provide: AppService, useValue: {} },
         { provide: AuthService, useValue: {} },
@@ -47,6 +49,7 @@ describe('OpenAPI (e2e)', () => {
         { provide: MaterialUploads, useValue: {} },
         { provide: MaterialLibrary, useValue: {} },
         { provide: SubjectModules, useValue: {} },
+        { provide: ModuleLessons, useValue: {} },
       ],
     })
       .overrideGuard(ThrottlerGuard)
@@ -179,6 +182,14 @@ describe('OpenAPI (e2e)', () => {
       .toEqual(['id', 'subject', 'period', 'teacher', 'canOpen']);
     expect(paths['/modules/{id}'].get.responses[200].content['application/json'].schema.required)
       .toEqual(['id', 'subject', 'period', 'teacher', 'semester', 'year', 'createdById', 'groups', 'canEdit', 'showGroupmates']);
+    const lessons = '/modules/{moduleId}/lessons';
+    expect(paths[lessons].post.requestBody.content).toHaveProperty('multipart/form-data');
+    expect(paths[`${lessons}/{lessonId}/submission`].put.requestBody.content).toHaveProperty('multipart/form-data');
+    const grade = paths[`${lessons}/{lessonId}/submissions/{submissionId}/grade`].put;
+    expect(grade.security).toEqual([{ bearer: [] }]);
+    expect(grade.requestBody.content['application/json'].schema.properties.comment).toMatchObject({
+      type: 'string', maxLength: 1000, nullable: true,
+    });
     const educationPreview = paths['/students/{id}/{operation}/preview'].post;
     const educationConfirm = paths['/students/{id}/{operation}'].post;
     expect(educationPreview.security).toEqual([{ bearer: [] }]);

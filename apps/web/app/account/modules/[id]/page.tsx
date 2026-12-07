@@ -6,6 +6,7 @@ import { moduleAction, type ModuleResult } from '@/app/auth-actions';
 import { Button } from '@/components/ui/button';
 import { withSessionLock } from '@/lib/session-lock';
 import { EditModule } from './edit-module';
+import { LessonDirectory } from './lessons/lesson-directory';
 import { ParticipantEditor } from './participants';
 
 /** Displays the selected module and its current participants. */
@@ -60,6 +61,7 @@ function ModuleContent({ id }: { id: string }) {
         <p className="text-sm text-[#50655b]">{period} · {teacher.fullName}</p>
       </header>
       {result.module.canEdit && <EditModule module={result.module} onRefresh={setResult} />}
+      {result.roster && <LessonDirectory moduleId={id} />}
       {result.participants && <ParticipantEditor id={id} participants={result.participants} onRefresh={setResult} />}
       {result.participantError && <p role="alert">Не удалось загрузить данные для управления составом.</p>}
       {result.roster && (

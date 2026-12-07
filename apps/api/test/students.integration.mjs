@@ -16,6 +16,9 @@ import { GroupsController } from '../dist/groups/groups.controller.js';
 import { GroupsService } from '../dist/groups/groups.service.js';
 import { SubjectModulesController } from '../dist/subject-modules/subject-modules.controller.js';
 import { SubjectModules } from '../dist/subject-modules/subject-modules.service.js';
+import { LessonsController } from '../dist/subject-modules/lessons.controller.js';
+import { ModuleLessons } from '../dist/subject-modules/lessons.service.js';
+import { checkLessons } from './lessons.integration.mjs';
 
 /** Checks the pupil directory against migrated PostgreSQL and real sessions. */
 export async function checkStudents(db, auth) {
@@ -47,8 +50,8 @@ export async function checkStudents(db, auth) {
   await db.query('INSERT INTO tutor_students (tutor_id, student_id) VALUES ($1,$2),($1,$3),($4,$5),($4,$2)', [tutor.id, direct.id, both.id, other.id, foreign.id]);
   await db.query('INSERT INTO parent_students (parent_id, student_id) VALUES ($1,$2),($1,$3),($4,$2)', [parent.id, direct.id, groupOnly.id, otherParent.id]);
   const app = (await Test.createTestingModule({
-    controllers: [StudentsController, GroupsController, AccountWorkflowsController, SubjectModulesController],
-    providers: [StudentsService, StudentEducationService, GroupsService, SubjectModules, { provide: DataSource, useValue: db },
+    controllers: [StudentsController, GroupsController, AccountWorkflowsController, LessonsController, SubjectModulesController],
+    providers: [StudentsService, StudentEducationService, GroupsService, SubjectModules, ModuleLessons, { provide: DataSource, useValue: db },
       { provide: AccountWorkflows, useValue: new AccountWorkflows(db, hasher) },
       { provide: AuthService, useValue: auth }, { provide: APP_GUARD, useClass: AccessTokenGuard }],
   }).overrideGuard(ThrottlerGuard).useValue({ canActivate: () => true }).compile()).createNestApplication();
@@ -166,6 +169,7 @@ export async function checkStudents(db, auth) {
     assert.deepEqual(roster, { participants: [{ fullName: 'Ученик Двойной' }, { fullName: 'Ученик Прямой' }],
       groupmates: [{ fullName: 'Ученик Двойной' }] });
     const directHeaders = await bearer(direct);
+    await checkLessons(api, module.id, { tutor: tutorHeaders, admin: adminHeaders, learner: enrolledHeaders, peer: directHeaders, outsider: parentHeaders });
     const emptyModulesHeaders = await bearer(foreign);
     await api.head('/modules').expect(401);
     await api.head('/modules').set(parentHeaders).expect(403);

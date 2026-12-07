@@ -178,6 +178,10 @@ try {
     await auth.logout({ refreshToken: profileTokens.refreshToken });
     await assert.rejects(auth.updateOwnProfile(sub, profileSession.sessionId, updated), { status: 401 });
     await dataSource.undoLastMigration();
+    assert.deepEqual(await dataSource.query("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='lesson_submissions' AND column_name='grade_comment') AS present"), [{ present: false }]);
+    await dataSource.undoLastMigration();
+    assert.deepEqual(await dataSource.query("SELECT to_regclass('module_lessons') AS lessons"), [{ lessons: null }]);
+    await dataSource.undoLastMigration();
     assert.deepEqual(await dataSource.query('SELECT student_id FROM module_students WHERE module_id=$1', [legacyModuleId]),
       [{ student_id: stageThreeStudentId }]);
     await dataSource.undoLastMigration();

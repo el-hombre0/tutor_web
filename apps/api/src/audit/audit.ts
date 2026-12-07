@@ -8,6 +8,7 @@ type AuditAction =
   | 'class.created' | 'class.renamed' | 'class.deleted'
   | 'module.created' | 'module.updated' | 'module.teacher_assigned'
   | 'module.group_added' | 'module.group_removed' | 'module.student_added' | 'module.student_removed'
+  | 'lesson.created' | 'lesson.updated' | 'lesson.submitted' | 'lesson.graded'
   | 'student.education_finished' | 'student.archived' | 'student.transferred'
   | 'role.assigned' | 'role.removed'
   | 'password.recovery_issued' | 'password.recovered'
@@ -19,7 +20,7 @@ export interface AuditEvent {
   actorId?: string;
   source?: 'deployment';
   action: AuditAction;
-  objectType: 'user' | 'registration_request' | 'session' | 'parent_student' | 'tutor_student' | 'class' | 'class_student' | 'class_tutor' | 'module';
+  objectType: 'user' | 'registration_request' | 'session' | 'parent_student' | 'tutor_student' | 'class' | 'class_student' | 'class_tutor' | 'module' | 'lesson';
   objectId?: string;
   relatedId?: string;
   role?: 'admin' | 'tech_admin' | 'tutor' | 'student' | 'parent';

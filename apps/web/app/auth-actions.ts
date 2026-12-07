@@ -1,8 +1,8 @@
 'use server';
 
-import { cookies, headers } from 'next/headers';
+import { cookies } from 'next/headers';
 import { requestAccount, requestAuth, requestLogout, requestWithSession } from '@/lib/auth-api';
-import { isSessionOriginAllowed } from '@/lib/session-origin';
+import { allowSessionAction, apiUrl, cookieOptions, readTokens, tokenCookieName, writeTokens } from '@/lib/server-session';
 
 export interface RegistryUser {
   id: string;
@@ -575,36 +575,6 @@ function registryRequest(command: UserCommand): { path: string; options?: Reques
   }
 }
 
-function readTokens(jar: Awaited<ReturnType<typeof cookies>>) {
-  return {
-    accessToken: jar.get(tokenCookieName('access'))?.value,
-    refreshToken: jar.get(tokenCookieName('refresh'))?.value,
-  };
-}
-
-function apiUrl() {
-  return process.env.API_URL ?? 'http://127.0.0.1:3001';
-}
-
-async function allowSessionAction() {
-  const request = await headers();
-  return isSessionOriginAllowed(request.get('origin'), request.get('host'), process.env.NODE_ENV === 'production');
-}
-
 function rejectedOrigin() {
   return { kind: 'error' as const, message: 'Запрос должен быть отправлен со страницы сайта.' };
-}
-
-function tokenCookieName(token: 'access' | 'refresh') {
-  const prefix = process.env.NODE_ENV === 'production' ? '__Host-' : '';
-  return `${prefix}${token}_token`;
-}
-
-function cookieOptions(maxAge: number) {
-  return { httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const, path: '/', maxAge };
-}
-
-function writeTokens(jar: Awaited<ReturnType<typeof cookies>>, tokens: { accessToken: string; refreshToken: string }) {
-  jar.set(tokenCookieName('access'), tokens.accessToken, cookieOptions(15 * 60));
-  jar.set(tokenCookieName('refresh'), tokens.refreshToken, cookieOptions(30 * 24 * 60 * 60));
 }
