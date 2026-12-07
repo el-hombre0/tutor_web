@@ -51,13 +51,33 @@ export interface StudentCard extends StudentSummary {
 type StudentCommand =
   | { type: 'list'; q?: string; groupId?: string; status?: string }
   | { type: 'get' | 'modules'; id: string };
-interface StudentModuleSummary { id: string; subject: string; period: string; teacher: NamedStudentContact }
+export interface ModuleSummary { id: string; subject: string; period: string; teacher: NamedStudentContact }
+interface StudentModuleSummary extends ModuleSummary { canOpen: boolean }
 export type StudentResult =
   | { kind: 'list'; students: StudentSummary[]; groups: StudentGroup[]; canLookupModules: boolean }
   | { kind: 'card'; student: StudentCard }
   | { kind: 'modules'; modules: StudentModuleSummary[] }
   | { kind: 'expired' | 'forbidden' | 'module-lookup' }
   | { kind: 'error'; message: string };
+
+interface ModuleParticipant { fullName: string }
+interface ModuleRoster { participants: ModuleParticipant[]; groupmates: ModuleParticipant[] }
+type ModuleOperationFailure =
+  | { kind: 'expired' | 'forbidden' }
+  | { kind: 'error'; message: string };
+type ModuleReadFailure = ModuleOperationFailure | { kind: 'not-found' };
+export type ModuleResult = { kind: 'module'; module: ModuleSummary; roster: ModuleRoster } | ModuleReadFailure;
+export interface ModuleCreationOptions {
+  defaultTeacherId: string;
+  canAssignTeacher: boolean;
+  teachers: NamedStudentContact[];
+}
+export type ModuleListResult = {
+  kind: 'modules'; modules: ModuleSummary[];
+  creation: ModuleCreationOptions | null;
+  creationError: boolean;
+} | ModuleReadFailure;
+export type ModuleCreateResult = { kind: 'created'; id: string } | ModuleOperationFailure;
 
 export interface GroupDirectory {
   groups: StudentGroup[];
@@ -282,6 +302,66 @@ export async function studentsAction(command: StudentCommand): Promise<StudentRe
     return { kind: 'card', student: await result.response.json() };
   }
   return { kind: 'error', message: 'Не удалось загрузить данные об учениках.' };
+}
+
+/** Loads the modules available to the current session. */
+export async function moduleListAction(): Promise<ModuleListResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  const result = await readModulePart<ModuleSummary[]>('/modules');
+  if (result.kind !== 'ok') return result;
+  const creation = await readModulePart<ModuleCreationOptions>('/modules/creation-options');
+  if (creation.kind === 'expired') return creation;
+  return {
+    kind: 'modules', modules: result.data, creation: creation.kind === 'ok' ? creation.data : null,
+    creationError: creation.kind !== 'ok' && creation.kind !== 'forbidden',
+  };
+}
+
+/** Creates a module using the active session and the submitted fields. */
+export async function createModuleAction(fields: FormData): Promise<ModuleCreateResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  const invalid = { kind: 'error', message: 'Проверьте предмет, семестр, год и преподавателя.' } as const;
+  if (!(fields instanceof FormData)) return invalid;
+  const rawSubject = fields.get('subject');
+  const subject = typeof rawSubject === 'string' ? rawSubject.trim() : '';
+  const semester = fields.get('semester');
+  const year = fields.get('year');
+  const teacherId = fields.get('teacherId');
+  if (!subject || subject.length > 255 ||
+      (semester !== '1' && semester !== '2') || typeof year !== 'string' || !/^[1-9][0-9]{3}$/.test(year) ||
+      (teacherId !== null && !isUuid(teacherId))) return invalid;
+  const result = await workflowRequest('/modules', 'POST', {
+    subject, semester: Number(semester), year: Number(year), teacherId: teacherId ?? undefined,
+  });
+  if (result.kind !== 'response') return result;
+  if (result.response.status === 403) return { kind: 'forbidden' };
+  if (result.response.status === 400) return invalid;
+  if (result.response.status === 201) {
+    const { id } = await result.response.json();
+    if (isUuid(id)) return { kind: 'created', id };
+  }
+  return { kind: 'error', message: 'Не удалось создать учебный модуль.' };
+}
+
+/** Loads the module and its current roster through the active session. */
+export async function moduleAction(id: string): Promise<ModuleResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  if (!isUuid(id)) return { kind: 'not-found' };
+  const path = `/modules/${id}`;
+  const card = await readModulePart<ModuleSummary>(path);
+  if (card.kind !== 'ok') return card;
+  const roster = await readModulePart<ModuleRoster>(`${path}/roster`);
+  if (roster.kind !== 'ok') return roster;
+  return { kind: 'module', module: card.data, roster: roster.data };
+}
+
+async function readModulePart<T>(path: string): Promise<{ kind: 'ok'; data: T } | ModuleReadFailure> {
+  const result = await workflowRequest(path, 'GET');
+  if (result.kind !== 'response') return result;
+  if (result.response.status === 403) return { kind: 'forbidden' };
+  if (result.response.status === 404) return { kind: 'not-found' };
+  if (result.response.ok) return { kind: 'ok', data: await result.response.json() };
+  return { kind: 'error', message: 'Не удалось загрузить данные об учебных модулях.' };
 }
 
 /** Adds or removes a direct link, or adds the pupil to an eligible group. */

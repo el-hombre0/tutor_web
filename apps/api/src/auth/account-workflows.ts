@@ -130,10 +130,10 @@ export class AccountWorkflows {
     }, async (tx) => {
       const accounts = await lockAccounts(tx, actorId, userId);
       const roles = await activeRoles(tx, actorId);
-      const classes: unknown[] = await tx.query(
-        'SELECT id FROM classes WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE', [classId],
+      const [group]: { individualStudentId: string | null }[] = await tx.query(
+        'SELECT individual_student_id AS "individualStudentId" FROM classes WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE', [classId],
       );
-      if (!classes.length || !accounts.includes(userId.toLowerCase())) throw new NotFoundException();
+      if (!group || !accounts.includes(userId.toLowerCase())) throw new NotFoundException();
 
       if (!roles.includes('admin')) {
         if (kind !== 'student' || !roles.includes('tutor')) throw new ForbiddenException();
@@ -143,6 +143,10 @@ export class AccountWorkflows {
           [classId, actorId, userId, add],
         );
         if (!allowed.length) throw new ForbiddenException();
+      }
+
+      if (group.individualStudentId && (kind !== 'student' || !add || group.individualStudentId !== userId.toLowerCase())) {
+        throw new BadRequestException('Состав индивидуальной группы закреплён');
       }
 
       const table = kind === 'student' ? 'class_students' : 'class_tutors';

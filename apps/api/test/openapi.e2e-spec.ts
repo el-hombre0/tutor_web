@@ -163,7 +163,8 @@ describe('OpenAPI (e2e)', () => {
     );
     for (const operation of [
       paths['/students/modules/access'].head, paths['/students/{id}/modules'].get,
-      paths['/modules'].post, paths['/modules/{id}'].get, paths['/modules/{id}/roster'].get,
+      paths['/modules'].head, paths['/modules'].get, paths['/modules'].post, paths['/modules/{id}'].get, paths['/modules/{id}/roster'].get,
+      paths['/modules/creation-options'].get,
       paths['/modules/{id}/teacher/{teacherId}'].put,
       paths['/modules/{id}/{participants}/{participantId}'].put,
       paths['/modules/{id}/{participants}/{participantId}'].delete,
@@ -172,7 +173,9 @@ describe('OpenAPI (e2e)', () => {
       expect(operation.responses).toHaveProperty('403');
     }
     expect(paths['/students/{id}/modules'].get.responses[200].content['application/json'].schema.items.required)
-      .toEqual(['id', 'subject', 'period', 'teacher']);
+      .toEqual(['id', 'subject', 'period', 'teacher', 'canOpen']);
+    expect(paths['/modules/{id}'].get.responses[200].content['application/json'].schema.required)
+      .toEqual(['id', 'subject', 'period', 'teacher', 'semester', 'year', 'createdById', 'groups']);
     const educationPreview = paths['/students/{id}/{operation}/preview'].post;
     const educationConfirm = paths['/students/{id}/{operation}'].post;
     expect(educationPreview.security).toEqual([{ bearer: [] }]);
@@ -194,9 +197,9 @@ describe('OpenAPI (e2e)', () => {
     });
     expect(paths['/classes'].get.responses[200].content['application/json'].schema.required)
       .toEqual(['groups', 'canCreate', 'canAssignTutors', 'tutorCandidates']);
-    expect(paths['/classes'].post.responses[201].content['application/json'].schema.required).toEqual(['id', 'name']);
+    expect(paths['/classes'].post.responses[201].content['application/json'].schema.required).toEqual(['id', 'name', 'type']);
     expect(paths['/classes/{id}'].get.responses[200].content['application/json'].schema.required)
-      .toEqual(['id', 'name', 'tutors', 'students', 'studentCandidates', 'canManage']);
+      .toEqual(['id', 'name', 'type', 'tutors', 'students', 'studentCandidates', 'canManage']);
     for (const upload of [paths['/materials/files'].post, paths['/materials/{id}/versions/files'].post]) {
       expect(upload.security).toEqual([{ bearer: [] }]);
       expect(upload.requestBody.content['application/octet-stream'].schema).toEqual({ type: 'string', format: 'binary' });

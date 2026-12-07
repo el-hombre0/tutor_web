@@ -3,7 +3,7 @@ import { DataSource } from 'typeorm';
 import { auditMutation } from '../audit/audit.js';
 import { activeRoles, assertMemberRole, lockAccounts } from '../auth/account-access.js';
 
-export interface GroupSummary { id: string; name: string }
+export interface GroupSummary { id: string; name: string; type: 'regular' | 'individual' }
 interface GroupAccount { id: string; fullName: string }
 export interface GroupDirectory {
   groups: GroupSummary[];
@@ -34,7 +34,7 @@ export class GroupsService {
     const roles = await this.assertAccess(actorId);
     const canAssignTutors = roles.includes('admin');
     const groups: GroupSummary[] = await this.db.query(scopeSql() + `
-      SELECT id, name FROM group_scope WHERE visible ORDER BY name, id`, [actorId, roles, null]);
+      SELECT id, name, type FROM group_scope WHERE visible ORDER BY name, id`, [actorId, roles, null]);
     const tutorCandidates: GroupAccount[] = canAssignTutors ? await this.db.query(`
       SELECT u.id, u.full_name AS "fullName"
       FROM users u JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id
@@ -47,7 +47,7 @@ export class GroupsService {
   async get(actorId: string, id: string): Promise<GroupCard> {
     const roles = await this.assertAccess(actorId);
     const [result]: Array<GroupCard & { visible: boolean }> = await this.db.query(scopeSql() + `
-      SELECT g.id, g.name, g.visible, g.can_manage AS "canManage",
+      SELECT g.id, g.name, g.type, g.visible, g.can_manage AS "canManage",
         COALESCE((
           SELECT jsonb_agg(jsonb_build_object('id', u.id, 'fullName', u.full_name) ORDER BY u.full_name, u.id)
           FROM class_tutors ct JOIN users u ON u.id = ct.tutor_id AND u.deleted_at IS NULL
@@ -61,7 +61,7 @@ export class GroupsService {
         COALESCE((
           SELECT jsonb_agg(jsonb_build_object('id', u.id, 'fullName', u.full_name) ORDER BY u.full_name, u.id)
           FROM users u JOIN user_roles ur ON ur.user_id = u.id JOIN roles r ON r.id = ur.role_id
-          WHERE g.can_manage AND r.name = 'student' AND u.student_archived_at IS NULL
+          WHERE g.can_manage AND g.type = 'regular' AND r.name = 'student' AND u.student_archived_at IS NULL
             AND u.is_active AND u.blocked_at IS NULL AND u.deleted_at IS NULL
             AND ('admin' = ANY($2) OR EXISTS (
               SELECT 1 FROM tutor_students ts WHERE ts.tutor_id = $1 AND ts.student_id = u.id
@@ -86,7 +86,7 @@ export class GroupsService {
       if (!tutorId && !isTutor) throw new BadRequestException('Выберите преподавателя');
       if (!accounts.includes(teacher)) throw new NotFoundException();
       await assertMemberRole(tx, teacher, 'tutor');
-      const [group]: GroupSummary[] = await tx.query('INSERT INTO classes (name) VALUES ($1) RETURNING id, name', [name]);
+      const [group]: GroupSummary[] = await tx.query('INSERT INTO classes (name) VALUES ($1) RETURNING id, name, type', [name]);
       await tx.query('INSERT INTO class_tutors (class_id, tutor_id) VALUES ($1, $2)', [group.id, teacher]);
       return group;
     }, ({ id }) => ({ objectId: id, relatedId: tutorId?.toLowerCase() ?? actorId }));
@@ -108,10 +108,10 @@ export class GroupsService {
     }, async (tx) => {
       await lockAccounts(tx, actorId);
       const roles = await activeRoles(tx, actorId);
-      const groups: unknown[] = await tx.query(
-        'SELECT id FROM classes WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE', [id],
+      const [group]: Pick<GroupSummary, 'type'>[] = await tx.query(
+        'SELECT type FROM classes WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE', [id],
       );
-      if (!groups.length) throw new NotFoundException();
+      if (!group) throw new NotFoundException();
       if (!roles.includes('admin')) {
         if (!roles.includes('tutor')) throw new ForbiddenException();
         const assigned: unknown[] = await tx.query(
@@ -119,6 +119,7 @@ export class GroupsService {
         );
         if (!assigned.length) throw new ForbiddenException();
       }
+      if (!update && group.type === 'individual') throw new BadRequestException('Отключите индивидуальную группу от модуля');
       if (update) await tx.query('UPDATE classes SET name = $2, updated_at = now() WHERE id = $1', [id, update.name]);
       else await tx.query('UPDATE classes SET deleted_at = now(), updated_at = now() WHERE id = $1', [id]);
     });
@@ -127,7 +128,7 @@ export class GroupsService {
 
 function scopeSql() {
   return `WITH group_permissions AS (
-    SELECT c.id, c.name,
+    SELECT c.id, c.name, c.type,
       ('admin' = ANY($2::text[]) OR ('tutor' = ANY($2) AND EXISTS (
         SELECT 1 FROM class_tutors ct WHERE ct.class_id = c.id AND ct.tutor_id = $1
       ))) AS can_manage

@@ -60,6 +60,7 @@ export function AccountSession() {
           </dl>
           <nav aria-label="Разделы личного кабинета" className="flex flex-wrap gap-4 text-sm">
             <Link href="/account/profile" className="underline underline-offset-4">Мой профиль</Link>
+            {account.canAccessModules && <Link href="/account/modules" className="underline underline-offset-4">Учебные модули</Link>}
             {account.canAccessStudents && <Link href="/account/students" className="underline underline-offset-4">Ученики</Link>}
             {!account.canAccessStudents && account.canAccessStudentModules &&
               <Link href="/account/students" className="underline underline-offset-4">Модули учеников</Link>}

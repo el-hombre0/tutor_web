@@ -1,11 +1,12 @@
 'use client';
 
-import { useEffect, useState, useTransition } from 'react';
+import { useEffect, useId, useState, useTransition } from 'react';
 import Link from 'next/link';
 import { studentsAction, type StudentResult } from '@/app/auth-actions';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { withSessionLock } from '@/lib/session-lock';
+import { ModuleList } from '../modules/module-list';
 import { StudentRelationships } from './relationships';
 import { StudentEducation } from './education';
 
@@ -186,6 +187,7 @@ function StudentModuleLookup() {
 }
 
 function StudentModules({ studentId }: { studentId: string }) {
+  const headingId = useId();
   const [result, setResult] = useState<StudentResult>();
   useEffect(() => {
     let active = true;
@@ -194,21 +196,14 @@ function StudentModules({ studentId }: { studentId: string }) {
   }, [studentId]);
 
   return (
-    <section className="space-y-2 border-t border-[#d8ded5] pt-4">
-      <h3 className="text-sm font-semibold">Предметные модули</h3>
+    <section aria-labelledby={headingId} className="space-y-2 border-t border-[#d8ded5] pt-4">
+      <h3 id={headingId} className="text-sm font-semibold">Учебные модули</h3>
       {!result && <p className="text-sm" role="status">Загружаем модули…</p>}
       {result?.kind === 'expired' && <Button asChild><Link href="/login">Войти в аккаунт</Link></Button>}
       {result?.kind === 'forbidden' && <p className="text-sm" role="alert">У вас нет доступа к модулям этого ученика.</p>}
       {result?.kind === 'error' && <p className="text-sm" role="alert">{result.message}</p>}
       {result?.kind === 'modules' && (result.modules.length ? (
-        <ul className="divide-y rounded-lg border border-[#d8ded5] bg-white">
-          {result.modules.map(({ id, subject, period, teacher }) => (
-            <li key={id} className="space-y-1 px-3 py-2 text-sm">
-              <p className="font-medium">{subject}</p>
-              <p className="text-[#50655b]">{period} · {teacher.fullName}</p>
-            </li>
-          ))}
-        </ul>
+        <ModuleList modules={result.modules} />
       ) : <p className="text-sm">У ученика пока нет модулей.</p>)}
     </section>
   );

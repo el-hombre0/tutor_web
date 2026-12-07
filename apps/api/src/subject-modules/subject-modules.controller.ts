@@ -2,7 +2,7 @@ import { BadRequestException, Body, Controller, Delete, Get, Head, Header, HttpC
 import { ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiCreatedResponse, ApiForbiddenResponse, ApiNoContentResponse, ApiNotFoundResponse, ApiOkResponse, ApiParam, ApiTags, ApiUnauthorizedResponse } from '@nestjs/swagger';
 import type { AuthenticatedRequest } from '../auth/access-token.guard.js';
 import { namedSchema } from '../openapi.js';
-import { SubjectModules, type ModuleRoster, type ModuleSummary, type NewModule, type ParticipantType } from './subject-modules.service.js';
+import { SubjectModules, type ModuleCard, type ModuleCreationOptions, type ModuleDetails, type ModuleRoster, type NewModule, type ParticipantType, type StudentModuleSummary } from './subject-modules.service.js';
 
 @ApiTags('Subject modules')
 @ApiBearerAuth()
@@ -12,7 +12,8 @@ import { SubjectModules, type ModuleRoster, type ModuleSummary, type NewModule, 
 export class SubjectModulesController {
   constructor(
     @Inject(SubjectModules) private readonly modules: Pick<SubjectModules,
-      'requireTechnicalLookup' | 'listForStudent' | 'requireAction' | 'roster' | 'create' | 'assignTeacher' | 'setParticipant'>,
+      'requireTechnicalLookup' | 'listForStudent' | 'requireListAccess' | 'list' | 'creationOptions'
+      | 'requireAction' | 'roster' | 'create' | 'assignTeacher' | 'setParticipant'>,
   ) {}
 
   /** Checks the technical lookup independently of the pupil directory. */
@@ -26,18 +27,60 @@ export class SubjectModulesController {
   /** Lists the module summaries permitted in this student's profile. */
   @Get('students/:id/modules')
   @Header('Cache-Control', 'no-store')
-  @ApiOkResponse({ schema: { type: 'array', items: summarySchema() } })
+  @ApiOkResponse({ schema: { type: 'array', items: {
+    ...summarySchema(), required: [...summarySchema().required, 'canOpen'],
+    properties: { ...summarySchema().properties, canOpen: { type: 'boolean' } },
+  } } })
   @ApiNotFoundResponse({ description: 'Student profile not found.' })
-  listForStudent(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string): Promise<ModuleSummary[]> {
+  listForStudent(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string): Promise<StudentModuleSummary[]> {
     return this.modules.listForStudent(request.auth.userId, id);
+  }
+
+  /** Checks whether the session can open the module directory. */
+  @Head('modules')
+  @Header('Cache-Control', 'no-store')
+  @ApiOkResponse({ description: 'The current account can open the module directory.' })
+  async checkListAccess(@Req() request: AuthenticatedRequest): Promise<void> {
+    await this.modules.requireListAccess(request.auth.userId);
+  }
+
+  /** Lists the modules available to the current account. */
+  @Get('modules')
+  @Header('Cache-Control', 'no-store')
+  @ApiOkResponse({ schema: { type: 'array', items: detailsSchema() } })
+  list(@Req() request: AuthenticatedRequest): Promise<ModuleDetails[]> {
+    return this.modules.list(request.auth.userId);
+  }
+
+  /** Returns the current account's options for creating a module. */
+  @Get('modules/creation-options')
+  @Header('Cache-Control', 'no-store')
+  @ApiOkResponse({ schema: {
+    type: 'object', required: ['defaultTeacherId', 'canAssignTeacher', 'teachers'],
+    properties: {
+      defaultTeacherId: { type: 'string', format: 'uuid' },
+      canAssignTeacher: { type: 'boolean' },
+      teachers: { type: 'array', items: namedSchema('fullName') },
+    },
+  } })
+  creationOptions(@Req() request: AuthenticatedRequest): Promise<ModuleCreationOptions> {
+    return this.modules.creationOptions(request.auth.userId);
   }
 
   /** Reads a module using membership or module-management rights. */
   @Get('modules/:id')
   @Header('Cache-Control', 'no-store')
-  @ApiOkResponse({ schema: summarySchema() })
+  @ApiOkResponse({ schema: {
+    ...detailsSchema(), required: [...detailsSchema().required, 'groups'],
+    properties: { ...detailsSchema().properties, groups: {
+      type: 'array', description: 'Linked groups, visible to module managers.', items: {
+        type: 'object', required: ['id', 'name', 'type'],
+        properties: { ...namedSchema('name').properties, type: { type: 'string', enum: ['regular', 'individual'] } },
+      },
+    } },
+  } })
   @ApiNotFoundResponse({ description: 'Module not found.' })
-  get(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string): Promise<ModuleSummary> {
+  get(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string): Promise<ModuleCard> {
     return this.modules.requireAction(request.auth.userId, id, { type: 'open' });
   }
 
@@ -59,16 +102,22 @@ export class SubjectModulesController {
   /** Creates a module led by the actor or an eligible teacher selected by staff. */
   @Post('modules')
   @ApiBody({ schema: {
-    type: 'object', additionalProperties: false, required: ['subject', 'period'],
+    type: 'object', additionalProperties: false, required: ['subject'],
+    oneOf: [
+      { required: ['semester', 'year'], not: { required: ['period'] } },
+      { required: ['period'], not: { anyOf: [{ required: ['semester'] }, { required: ['year'] }] } },
+    ],
     properties: {
       subject: { type: 'string', minLength: 1, maxLength: 255 },
-      period: { type: 'string', minLength: 1, maxLength: 255 },
+      semester: { type: 'integer', enum: [1, 2] },
+      year: { type: 'integer', minimum: 1000, maximum: 9999 },
+      period: { type: 'string', pattern: '^[12] семестр [1-9][0-9]{3}$', deprecated: true },
       teacherId: { type: 'string', format: 'uuid' },
     },
   } })
-  @ApiCreatedResponse({ schema: summarySchema() })
+  @ApiCreatedResponse({ schema: detailsSchema() })
   @ApiBadRequestResponse({ description: 'Invalid module data or ineligible teacher.' })
-  async create(@Req() request: AuthenticatedRequest, @Body() body: unknown): Promise<ModuleSummary> {
+  async create(@Req() request: AuthenticatedRequest, @Body() body: unknown): Promise<ModuleDetails> {
     return this.modules.create(request.auth.userId, await parseModule(body));
   }
 
@@ -115,12 +164,25 @@ export class SubjectModulesController {
 
 async function parseModule(input: unknown): Promise<NewModule> {
   if (!input || typeof input !== 'object' || Array.isArray(input) ||
-      Object.keys(input).some(key => key !== 'subject' && key !== 'period' && key !== 'teacherId')) {
+      Object.keys(input).some(key => !['subject', 'period', 'semester', 'year', 'teacherId'].includes(key))) {
     throw new BadRequestException('Укажите предмет и учебный период');
   }
   const { subject, period, teacherId } = input as Record<string, unknown>;
+  let { semester, year } = input as Record<string, unknown>;
+  if (period !== undefined) {
+    const match = typeof period === 'string' && /^([12]) семестр ([1-9][0-9]{3})$/.exec(period.trim());
+    if (!match || semester !== undefined || year !== undefined) {
+      throw new BadRequestException('Укажите семестр и год');
+    }
+    semester = Number(match[1]);
+    year = Number(match[2]);
+  }
+  if ((semester !== 1 && semester !== 2) ||
+      typeof year !== 'number' || !Number.isInteger(year) || year < 1000 || year > 9999) {
+    throw new BadRequestException('Укажите семестр и год');
+  }
   return {
-    subject: moduleLabel(subject), period: moduleLabel(period),
+    subject: moduleLabel(subject), semester, year,
     teacherId: teacherId === undefined ? undefined :
       (await new ParseUUIDPipe().transform(teacherId as string, { type: 'body' }))?.toLowerCase(),
   };
@@ -137,6 +199,17 @@ function summarySchema() {
     type: 'object', required: ['id', 'subject', 'period', 'teacher'],
     properties: { id: { type: 'string', format: 'uuid' }, subject: { type: 'string' },
       period: { type: 'string' }, teacher: namedSchema('fullName') },
+  };
+}
+
+function detailsSchema() {
+  const summary = summarySchema();
+  return {
+    ...summary, required: [...summary.required, 'semester', 'year', 'createdById'],
+    properties: {
+      ...summary.properties, semester: { type: 'integer', nullable: true },
+      year: { type: 'integer', nullable: true }, createdById: { type: 'string', format: 'uuid', nullable: true },
+    },
   };
 }
 

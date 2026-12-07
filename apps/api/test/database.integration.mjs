@@ -30,22 +30,50 @@ try {
   const schemaOptions = { schema, extra: { options: `-c search_path=${schema}` } };
   const legacySource = new DataSource({ ...options, ...schemaOptions, migrations: options.migrations.slice(0, 6) });
   const stageThreeClassId = randomUUID();
+  const stageThreeStudentId = randomUUID();
+  const stageThreeTutorId = randomUUID();
+  const legacyModuleId = randomUUID();
   await legacySource.initialize();
   try {
     await legacySource.runMigrations();
     await legacySource.query("INSERT INTO classes (id, name) VALUES ($1, 'Stage three')", [stageThreeClassId]);
+    await legacySource.query(`INSERT INTO users (id, email, password_hash, full_name) VALUES
+      ($1, 'legacy-student@migration.test', 'hash', 'Stage three student'),
+      ($2, 'legacy-tutor@migration.test', 'hash', 'Stage three tutor')`, [stageThreeStudentId, stageThreeTutorId]);
+    await legacySource.query('INSERT INTO class_students VALUES ($1,$2)', [stageThreeClassId, stageThreeStudentId]);
+    await legacySource.query('INSERT INTO class_tutors VALUES ($1,$2)', [stageThreeClassId, stageThreeTutorId]);
   } finally { await legacySource.destroy(); }
+
+  const stageFiveSource = new DataSource({ ...options, ...schemaOptions, migrations: options.migrations.slice(0, 8) });
+  await stageFiveSource.initialize();
+  try {
+    await stageFiveSource.runMigrations();
+    await stageFiveSource.query(`INSERT INTO subject_modules (id, subject, period, teacher_id)
+      VALUES ($1, 'Legacy module', '2 семестр 2025', $2)`, [legacyModuleId, stageThreeTutorId]);
+    await stageFiveSource.query(`INSERT INTO audit_events (actor_kind, actor_id, action, object_type, object_id, result)
+      VALUES ('user',$1,'module.created','module',$2,'success')`, [stageThreeTutorId, legacyModuleId]);
+    await stageFiveSource.query('INSERT INTO module_students VALUES ($1,$2)', [legacyModuleId, stageThreeStudentId]);
+    await stageFiveSource.query('INSERT INTO module_groups VALUES ($1,$2)', [legacyModuleId, stageThreeClassId]);
+  } finally { await stageFiveSource.destroy(); }
 
   const dataSource = new DataSource({ ...databaseOptions(env, true), ...schemaOptions });
   await dataSource.initialize();
   try {
     assert.equal(await dataSource.showMigrations(), false);
+    assert.deepEqual(await dataSource.query('SELECT type FROM classes WHERE id=$1', [stageThreeClassId]), [{ type: 'regular' }]);
+    assert.deepEqual(await dataSource.query('SELECT student_id FROM class_students WHERE class_id=$1', [stageThreeClassId]), [{ student_id: stageThreeStudentId }]);
+    assert.deepEqual(await dataSource.query('SELECT tutor_id FROM class_tutors WHERE class_id=$1', [stageThreeClassId]), [{ tutor_id: stageThreeTutorId }]);
+    assert.deepEqual(await dataSource.query('SELECT semester, year, created_by_id FROM subject_modules WHERE id=$1', [legacyModuleId]),
+      [{ semester: 2, year: 2025, created_by_id: stageThreeTutorId }]);
+    assert.deepEqual(await dataSource.query(`SELECT c.type, cs.student_id FROM module_groups mg JOIN classes c ON c.id=mg.class_id
+      JOIN class_students cs ON cs.class_id=c.id WHERE mg.module_id=$1 ORDER BY c.type`, [legacyModuleId]),
+    [{ type: 'individual', student_id: stageThreeStudentId }, { type: 'regular', student_id: stageThreeStudentId }]);
     const roles = await dataSource.query('SELECT name FROM roles ORDER BY name');
     assert.deepEqual(roles.map((role) => role.name), ['admin', 'parent', 'student', 'tech_admin', 'tutor']);
     const users = await dataSource.query(`INSERT INTO users (email, password_hash, full_name) VALUES ('a@example.test', 'hash', 'Tutor'), ('b@example.test', 'hash', 'Tutor 2'), ('c@example.test', 'hash', 'Student') RETURNING id`);
     await checkMaterials(dataSource, users[0].id, users[2].id, stageThreeClassId);
     await dataSource.query("INSERT INTO user_roles (user_id, role_id) SELECT $1, id FROM roles WHERE name='tutor'", [users[0].id]);
-    const codes = await dataSource.query('SELECT id, connection_code FROM users ORDER BY email');
+    const codes = await dataSource.query('SELECT id, connection_code FROM users WHERE id=ANY($1::uuid[]) ORDER BY email', [users.map(({ id }) => id)]);
     assert.equal(new Set(codes.map((user) => user.connection_code)).size, 3);
     assert.ok(codes.every((user) => /^[0-9A-F]{32}$/.test(user.connection_code)));
     const tutorCode = codes.find((user) => user.id === users[0].id).connection_code;
@@ -149,6 +177,9 @@ try {
     await auth.login({ email: updated.email, password: 'Example123' });
     await auth.logout({ refreshToken: profileTokens.refreshToken });
     await assert.rejects(auth.updateOwnProfile(sub, profileSession.sessionId, updated), { status: 401 });
+    await dataSource.undoLastMigration();
+    assert.deepEqual(await dataSource.query('SELECT student_id FROM module_students WHERE module_id=$1', [legacyModuleId]),
+      [{ student_id: stageThreeStudentId }]);
     await dataSource.undoLastMigration();
     assert.deepEqual(await dataSource.query(`
       SELECT to_regclass('subject_modules') AS modules, to_regclass('module_groups') AS groups,

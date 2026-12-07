@@ -99,13 +99,39 @@ export async function checkStudents(db, auth) {
 
     const otherHeaders = await bearer(other);
     const enrolledHeaders = await bearer(groupOnly);
-    const moduleInput = { subject: 'Алгебра', period: '1 семестр 2026' };
+    const creationPath = '/modules/creation-options';
+    await api.get(creationPath).expect(401);
+    await api.get(creationPath).set(parentHeaders).expect(403);
+    await api.get(creationPath).set(enrolledHeaders).expect(403);
+    assert.deepEqual((await api.get(creationPath).set(tutorHeaders).expect(200).expect('Cache-Control', 'no-store')).body, {
+      defaultTeacherId: tutor.id, canAssignTeacher: false, teachers: [{ id: tutor.id, fullName: 'Tutor' }],
+    });
+    await db.query('UPDATE users SET is_active=false WHERE id=$1', [other.id]);
+    try {
+      for (const [headers, actor] of [[adminHeaders, admin], [techHeaders, tech]]) {
+        const { body: options } = await api.get(creationPath).set(headers).expect(200);
+        assert.equal(options.defaultTeacherId, actor.id);
+        assert.equal(options.canAssignTeacher, true);
+        assert.ok(options.teachers.some(({ id }) => id === tutor.id));
+        assert.ok(options.teachers.some(({ id }) => id === actor.id));
+        assert.ok(options.teachers.every(({ id }) => ![other.id, groupOnly.id, parent.id].includes(id)));
+      }
+    } finally {
+      await db.query('UPDATE users SET is_active=true WHERE id=$1', [other.id]);
+    }
+    const moduleInput = { subject: 'Алгебра', semester: 1, year: 2026 };
+    await api.post('/modules').set(tutorHeaders).send({ ...moduleInput, semester: 3 }).expect(400);
+    await api.post('/modules').set(tutorHeaders).send({ subject: 'Алгебра', semester: 1 }).expect(400);
     await api.post('/modules').set(parentHeaders).send(moduleInput).expect(403);
+    await api.post('/modules').set(enrolledHeaders).send(moduleInput).expect(403);
     await api.post('/modules').set(tutorHeaders).send({ ...moduleInput, teacherId: other.id }).expect(403);
-    const { body: module } = await api.post('/modules').set(tutorHeaders).send(moduleInput).expect(201);
-    const { body: staffModule } = await api.post('/modules').set(techHeaders)
+    const { body: createdModule } = await api.post('/modules').set(tutorHeaders).send(moduleInput).expect(201);
+    const { body: createdStaffModule } = await api.post('/modules').set(techHeaders)
       .send({ subject: 'Геометрия', period: '2 семестр 2026', teacherId: other.id }).expect(201);
-    const { body: adminModule } = await api.post('/modules').set(adminHeaders).send({ ...moduleInput, subject: 'История' }).expect(201);
+    const { body: createdAdminModule } = await api.post('/modules').set(adminHeaders).send({ ...moduleInput, subject: 'История' }).expect(201);
+    const summary = ({ id, subject, period, teacher }) => ({ id, subject, period, teacher });
+    const [module, staffModule, adminModule] = [createdModule, createdStaffModule, createdAdminModule].map(summary);
+    assert.equal(createdStaffModule.createdById, tech.id);
     assert.equal(adminModule.teacher.id, admin.id);
     const { body: techModule } = await api.post('/modules').set(techHeaders).send(moduleInput).expect(201);
     assert.equal(techModule.teacher.id, tech.id);
@@ -119,11 +145,26 @@ export async function checkStudents(db, auth) {
     await api.put('/modules/' + adminModule.id + '/groups/' + hiddenGroup.id).set(adminHeaders).expect(204);
     await api.put(modulePath + '/teacher/' + other.id).set(tutorHeaders).expect(403);
     await api.put('/modules/' + techModule.id + '/teacher/' + other.id).set(techHeaders).expect(204);
-    await api.get('/modules/' + techModule.id).set(otherHeaders).expect(200);
-    await api.get(modulePath).set(enrolledHeaders).expect(200);
+    const reassigned = (await api.get('/modules/' + techModule.id).set(otherHeaders).expect(200)).body;
+    assert.equal(reassigned.teacher.id, other.id);
+    assert.equal(reassigned.createdById, tech.id);
+    assert.deepEqual((await api.get(modulePath).set(enrolledHeaders).expect(200)).body.groups, []);
     const { body: roster } = await api.get(modulePath + '/roster').set(enrolledHeaders).expect(200);
     assert.deepEqual(roster, { participants: [{ fullName: 'Ученик Двойной' }, { fullName: 'Ученик Прямой' }],
       groupmates: [{ fullName: 'Ученик Двойной' }] });
+    const directHeaders = await bearer(direct);
+    const emptyModulesHeaders = await bearer(foreign);
+    await api.head('/modules').expect(401);
+    await api.head('/modules').set(parentHeaders).expect(403);
+    await api.head('/modules').set(enrolledHeaders).expect(200).expect('Cache-Control', 'no-store');
+    await api.head('/modules').set(emptyModulesHeaders).expect(200);
+    assert.deepEqual((await api.get('/modules').set(emptyModulesHeaders).expect(200)).body, []);
+    const moduleIds = ({ body }) => sorted(body.map(({ id }) => id));
+    assert.deepEqual(moduleIds(await api.get('/modules').set(enrolledHeaders).expect(200).expect('Cache-Control', 'no-store')),
+      sorted([module.id, staffModule.id, adminModule.id]));
+    assert.deepEqual((await api.get(modulePath + '/roster').set(directHeaders).expect(200)).body, {
+      participants: [{ fullName: 'Ученик Групповой' }, { fullName: 'Ученик Двойной' }], groupmates: [],
+    });
     for (const headers of [parentHeaders, otherHeaders]) {
       await api.get(modulePath).set(headers).expect(403);
       await api.get(modulePath + '/roster').set(headers).expect(403);
@@ -133,28 +174,101 @@ export async function checkStudents(db, auth) {
     await api.get('/students/' + groupOnly.id).set(techHeaders).expect(403);
     await api.head('/students/modules/access').set(techHeaders).expect(200);
     await api.head('/students/modules/access').set(parentHeaders).expect(403);
-    for (const headers of [tutorHeaders, otherHeaders, parentHeaders, enrolledHeaders, adminHeaders, techHeaders]) {
+    const withAccess = (modules, open = modules) => modules.map(item => ({ ...item, canOpen: open.includes(item) }));
+    for (const [headers, open] of [
+      [tutorHeaders, [module]], [otherHeaders, [staffModule]], [parentHeaders, []],
+      [enrolledHeaders, [module, staffModule, adminModule]],
+      [adminHeaders, [module, staffModule, adminModule]], [techHeaders, [module, staffModule, adminModule]],
+    ]) {
       const { body } = await api.get(profilePath).set(headers).expect(200).expect('Cache-Control', 'no-store');
-      assert.deepEqual(body, [module, staffModule, adminModule]);
+      assert.deepEqual(body, withAccess([module, staffModule, adminModule], open));
     }
     await api.get(profilePath).set(await bearer(otherParent)).expect(403);
-    assert.deepEqual((await api.get('/students/' + direct.id + '/modules').set(parentHeaders).expect(200)).body, [module, adminModule]);
+    const directProfile = '/students/' + direct.id + '/modules';
+    assert.deepEqual((await api.get(directProfile).set(parentHeaders).expect(200)).body, withAccess([module, adminModule], []));
+    assert.deepEqual((await api.get(directProfile).set(tutorHeaders).expect(200)).body, withAccess([module, adminModule], [module]));
+    for (const headers of [adminHeaders, techHeaders]) {
+      assert.deepEqual((await api.get(directProfile).set(headers).expect(200)).body, withAccess([module, adminModule]));
+    }
+    await api.get(directProfile).set(await bearer(foreign)).expect(403);
     await api.get('/students/' + direct.id + '/modules').set(enrolledHeaders).expect(403);
     await api.get('/students/' + randomUUID() + '/modules').set(techHeaders).expect(404);
     await db.query('DELETE FROM parent_students WHERE parent_id=$1 AND student_id=$2', [parent.id, groupOnly.id]);
     await api.get(profilePath).set(parentHeaders).expect(403);
     await db.query('INSERT INTO parent_students (parent_id,student_id) VALUES ($1,$2)', [parent.id, groupOnly.id]);
-    await db.query('DELETE FROM class_students WHERE class_id=$1 AND student_id=$2', [group.id, groupOnly.id]);
+    const firstMembership = `/classes/${group.id}/students/${groupOnly.id}`;
+    const secondMembership = `/classes/${emptyGroup.id}/students/${groupOnly.id}`;
+    const duplicateMembership = `/classes/${emptyGroup.id}/students/${both.id}`;
+    await api.put(secondMembership).set(adminHeaders).expect(204);
+    await api.put(duplicateMembership).set(adminHeaders).expect(204);
+    assert.deepEqual((await api.get(modulePath + '/roster').set(enrolledHeaders).expect(200)).body, roster);
+    await api.delete(firstMembership).set(adminHeaders).expect(204);
+    assert.deepEqual((await api.get(profilePath).set(enrolledHeaders).expect(200)).body, withAccess([module, staffModule, adminModule]));
+    await api.get(modulePath).set(enrolledHeaders).expect(200);
+    assert.deepEqual((await api.get(modulePath + '/roster').set(enrolledHeaders).expect(200)).body, roster);
+    await api.delete(secondMembership).set(adminHeaders).expect(204);
     await api.get(profilePath).set(tutorHeaders).expect(403);
     await api.get(modulePath).set(enrolledHeaders).expect(403);
-    assert.deepEqual((await api.get(profilePath).set(enrolledHeaders).expect(200)).body, [staffModule, adminModule]);
-    await db.query('INSERT INTO class_students (class_id,student_id) VALUES ($1,$2)', [group.id, groupOnly.id]);
+    await api.get(modulePath + '/roster').set(enrolledHeaders).expect(403);
+    assert.deepEqual((await api.get(profilePath).set(enrolledHeaders).expect(200)).body, withAccess([staffModule, adminModule]));
+    assert.deepEqual(moduleIds(await api.get('/modules').set(enrolledHeaders).expect(200)), sorted([staffModule.id, adminModule.id]));
+    await api.put(firstMembership).set(adminHeaders).expect(204);
+    await api.delete(duplicateMembership).set(adminHeaders).expect(204);
     assert.deepEqual(await db.query(`SELECT actor_id, related_id FROM audit_events
       WHERE action='module.created' AND object_id=$1 AND result='success'`, [staffModule.id]),
     [{ actor_id: tech.id, related_id: other.id }]);
     assert.deepEqual(await db.query(`SELECT actor_id, related_id FROM audit_events
       WHERE action='module.student_added' AND object_id=$1 AND result='success'`, [staffModule.id]),
     [{ actor_id: tech.id, related_id: groupOnly.id }]);
+
+    const spring = (await api.post('/modules').set(tutorHeaders).send({ ...moduleInput, semester: 2 }).expect(201)).body;
+    assert.notEqual(spring.id, module.id);
+    assert.equal(spring.semester, 2);
+    assert.equal(spring.year, 2026);
+    assert.equal(spring.createdById, tutor.id);
+    const springPath = '/modules/' + spring.id;
+    await Promise.all([
+      api.put(modulePath + '/groups/' + group.id).set(tutorHeaders).expect(204),
+      api.put(springPath + '/groups/' + group.id).set(tutorHeaders).expect(204),
+    ]);
+    const moduleCard = (await api.get(modulePath).set(tutorHeaders).expect(200)).body;
+    assert.equal(moduleCard.semester, 1);
+    assert.deepEqual(sorted(moduleCard.groups.filter(({ type }) => type === 'regular').map(({ id }) => id)), sorted([group.id, emptyGroup.id]));
+    const tutorModules = (await api.get('/modules').set(tutorHeaders).expect(200)).body;
+    assert.deepEqual(sorted(tutorModules.map(({ id }) => id)), sorted([module.id, spring.id]));
+    assert.ok((await api.get('/modules').set(enrolledHeaders).expect(200)).body.some(({ id }) => id === spring.id));
+    await api.get('/modules').set(parentHeaders).expect(403);
+
+    await Promise.all([
+      api.put(modulePath + '/students/' + both.id).set(tutorHeaders).expect(204),
+      api.put(modulePath + '/students/' + both.id).set(tutorHeaders).expect(204),
+      api.put(springPath + '/students/' + both.id).set(adminHeaders).expect(204),
+      api.put(springPath + '/students/' + both.id).set(tutorHeaders).expect(204),
+    ]);
+    await api.put(springPath + '/students/' + both.id).set(tutorHeaders).expect(204);
+    const individualGroups = await db.query('SELECT id FROM classes WHERE individual_student_id=$1', [both.id]);
+    assert.equal(individualGroups.length, 1);
+    const [{ id: individualId }] = individualGroups;
+    assert.deepEqual(await db.query('SELECT module_id FROM module_groups WHERE class_id=$1 ORDER BY module_id', [individualId]),
+      sorted([module.id, spring.id]).map(module_id => ({ module_id })));
+    const individualPath = '/classes/' + individualId;
+    const individual = (await api.get(individualPath).set(adminHeaders).expect(200)).body;
+    assert.equal(individual.type, 'individual');
+    assert.deepEqual(individual.students.map(({ id }) => id), [both.id]);
+    assert.deepEqual(individual.studentCandidates, []);
+    await api.put(individualPath + '/students/' + direct.id).set(adminHeaders).expect(400);
+    await api.delete(individualPath + '/students/' + both.id).set(adminHeaders).expect(400);
+    await api.delete(individualPath).set(adminHeaders).expect(400);
+    await assert.rejects(db.query('INSERT INTO class_students VALUES ($1,$2)', [individualId, direct.id]), { code: '23514' });
+    await assert.rejects(db.query('DELETE FROM class_students WHERE class_id=$1', [individualId]), { code: '23503' });
+    await api.delete(modulePath + '/groups/' + individualId).set(tutorHeaders).expect(204);
+    await api.delete(springPath + '/groups/' + group.id).set(tutorHeaders).expect(204);
+    assert.deepEqual(await db.query('SELECT module_id FROM module_groups WHERE class_id=$1', [individualId]), [{ module_id: spring.id }]);
+    assert.deepEqual(await db.query('SELECT student_id FROM class_students WHERE class_id=$1', [individualId]), [{ student_id: both.id }]);
+    assert.deepEqual(await db.query('SELECT module_id FROM module_groups WHERE class_id=$1', [group.id]), [{ module_id: module.id }]);
+    assert.equal((await db.query('SELECT count(*)::int AS count FROM class_students WHERE class_id=$1', [group.id]))[0].count, 2);
+    await api.delete(springPath + '/students/' + both.id).set(tutorHeaders).expect(204);
+    await api.get(springPath).set(await bearer(both)).expect(403);
 
     await db.query('UPDATE users SET student_archived_at = now() WHERE id = $1', [groupOnly.id]);
     assert.deepEqual(ids(await api.get('/students?status=archived').set(tutorHeaders).expect(200)), [groupOnly.id]);

@@ -13,14 +13,31 @@ export interface ModuleSummary {
   period: string;
   teacher: { id: string; fullName: string };
 }
+export interface StudentModuleSummary extends ModuleSummary {
+  canOpen: boolean;
+}
+export interface ModuleDetails extends ModuleSummary {
+  semester: number | null;
+  year: number | null;
+  createdById: string | null;
+}
+export interface ModuleCard extends ModuleDetails {
+  groups: { id: string; name: string; type: 'regular' | 'individual' }[];
+}
 export interface ModuleRoster {
   participants: { fullName: string }[];
   groupmates: { fullName: string }[];
 }
 export interface NewModule {
   subject: string;
-  period: string;
+  semester: number;
+  year: number;
   teacherId?: string;
+}
+export interface ModuleCreationOptions {
+  defaultTeacherId: string;
+  canAssignTeacher: boolean;
+  teachers: ModuleSummary['teacher'][];
 }
 
 @Injectable()
@@ -32,17 +49,19 @@ export class SubjectModules {
     if (!(await activeRoles(this.db, actorId)).includes('tech_admin')) throw new ForbiddenException();
   }
 
-  /** Lists only module summaries for a student within the viewer's current profile scope. */
-  async listForStudent(actorId: string, studentId: string): Promise<ModuleSummary[]> {
+  /** Lists module summaries and whether the viewer may open each module. */
+  async listForStudent(actorId: string, studentId: string): Promise<StudentModuleSummary[]> {
     const roles = await activeRoles(this.db, actorId);
     if (!isModuleStaff(roles) && !roles.some(role => role === 'tutor' || role === 'parent' || role === 'student')) {
       throw new ForbiddenException();
     }
-    const [row]: { visible: boolean; modules: ModuleSummary[] }[] = await this.db.query(
+    const [row]: { visible: boolean; modules: (ModuleSummary & { enrolled: boolean })[] }[] = await this.db.query(
       studentScopeSql() + `, ${enrollmentsSql()}
        SELECT permission.visible, COALESCE((
          SELECT jsonb_agg(to_jsonb(summary) ORDER BY subject, period, id) FROM (
-           SELECT ${summaryColumns()} FROM subject_modules m JOIN users teacher ON teacher.id=m.teacher_id
+           SELECT ${summaryColumns()}, EXISTS (
+             SELECT 1 FROM enrollments e WHERE e.module_id=m.id AND e.student_id=$1
+           ) AS enrolled FROM subject_modules m JOIN users teacher ON teacher.id=m.teacher_id
            WHERE permission.visible AND EXISTS (
              SELECT 1 FROM enrollments e WHERE e.module_id=m.id AND e.student_id=s.id
            )
@@ -55,18 +74,66 @@ export class SubjectModules {
     );
     if (!row) throw new NotFoundException();
     if (!row.visible) throw new ForbiddenException();
-    return row.modules;
+    return row.modules.map(({ enrolled, ...summary }) => ({
+      ...summary,
+      canOpen: canAccessModule({ id: actorId, roles, enrolled }, { id: summary.id, teacherId: summary.teacher.id }, { type: 'open' }),
+    }));
+  }
+
+  /** Checks whether the account can open the module directory, even when it is empty. */
+  async requireListAccess(actorId: string): Promise<string[]> {
+    const roles = await activeRoles(this.db, actorId);
+    if (!isModuleStaff(roles) && !roles.includes('tutor') && !roles.includes('student')) throw new ForbiddenException();
+    return roles;
+  }
+
+  /** Lists the modules the current account may open. */
+  async list(actorId: string): Promise<ModuleDetails[]> {
+    const roles = await this.requireListAccess(actorId);
+    return this.db.query(
+      `WITH ${enrollmentsSql()}
+       SELECT ${detailColumns()} FROM subject_modules m JOIN users teacher ON teacher.id=m.teacher_id
+       WHERE $2 OR ($3 AND m.teacher_id=$1) OR ($4 AND EXISTS (
+         SELECT 1 FROM enrollments e WHERE e.module_id=m.id AND e.student_id=$1
+       ))
+       ORDER BY m.subject, m.year DESC NULLS LAST, m.semester DESC NULLS LAST, m.id`,
+      [actorId, isModuleStaff(roles), roles.includes('tutor'), roles.includes('student')],
+    );
+  }
+
+  /** Lists the teachers the current account may select when creating a module. */
+  async creationOptions(actorId: string): Promise<ModuleCreationOptions> {
+    const roles = await activeRoles(this.db, actorId);
+    if (!canChooseModuleTeacher({ id: actorId, roles }, actorId)) throw new ForbiddenException();
+    const canAssignTeacher = isModuleStaff(roles);
+    const teachers: ModuleCreationOptions['teachers'] = await this.db.query(
+      `SELECT u.id, u.full_name AS "fullName"
+       FROM users u WHERE u.is_active AND u.blocked_at IS NULL AND u.deleted_at IS NULL
+         AND ($2 OR u.id=$1) AND EXISTS (
+           SELECT 1 FROM user_roles ur JOIN roles r ON r.id=ur.role_id
+           WHERE ur.user_id=u.id AND r.name IN ('tutor', 'admin', 'tech_admin')
+         )
+       ORDER BY u.full_name, u.id`,
+      [actorId, canAssignTeacher],
+    );
+    return { defaultTeacherId: actorId, canAssignTeacher, teachers };
   }
 
   /** Checks a module operation using live account and membership data. */
-  async requireAction(actorId: string, id: string, action: ModuleAction, db: QueryDatabase = this.db): Promise<ModuleSummary> {
+  async requireAction(actorId: string, id: string, action: ModuleAction, db: QueryDatabase = this.db): Promise<ModuleCard> {
     const roles = await activeRoles(db, actorId);
-    const [row]: (ModuleSummary & { enrolled: boolean })[] = await db.query(
+    const [row]: (ModuleCard & { enrolled: boolean })[] = await db.query(
       `WITH ${enrollmentsSql()}
-       SELECT ${summaryColumns()}, EXISTS (
+       SELECT ${detailColumns()}, EXISTS (
          SELECT 1 FROM enrollments e WHERE e.module_id=m.id AND e.student_id=$2
-       ) AS enrolled FROM subject_modules m JOIN users teacher ON teacher.id=m.teacher_id WHERE m.id=$1`,
-      [id, actorId],
+       ) AS enrolled, CASE WHEN $3 AND ($4 OR ($5 AND m.teacher_id=$2)) THEN (
+         SELECT COALESCE(jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name, 'type', c.type)
+           ORDER BY c.name, c.id), '[]')
+         FROM module_groups mg JOIN classes c ON c.id=mg.class_id AND c.deleted_at IS NULL
+         WHERE mg.module_id=m.id
+       ) ELSE '[]' END AS groups
+       FROM subject_modules m JOIN users teacher ON teacher.id=m.teacher_id WHERE m.id=$1`,
+      [id, actorId, action.type === 'open', isModuleStaff(roles), roles.includes('tutor')],
     );
     if (!row) throw new NotFoundException();
     const { enrolled, ...summary } = row;
@@ -98,17 +165,20 @@ export class SubjectModules {
   }
 
   /** Creates a module and records the executing account separately from the teacher. */
-  async create(actorId: string, input: NewModule): Promise<ModuleSummary> {
+  async create(actorId: string, input: NewModule): Promise<ModuleDetails> {
     const teacherId = input.teacherId ?? actorId;
     return auditMutation(this.db, { actorId, action: 'module.created', objectType: 'module', relatedId: teacherId }, async tx => {
       await lockAccounts(tx, actorId, teacherId);
       const roles = await activeRoles(tx, actorId);
       if (!canChooseModuleTeacher({ id: actorId, roles }, teacherId)) throw new ForbiddenException();
       await requireTeacher(tx, teacherId);
-      const [row]: ModuleSummary[] = await tx.query(
-        `WITH inserted AS (INSERT INTO subject_modules (subject, period, teacher_id) VALUES ($1,$2,$3) RETURNING *)
-         SELECT ${summaryColumns()} FROM inserted m JOIN users teacher ON teacher.id=m.teacher_id`,
-        [input.subject, input.period, teacherId],
+      const [row]: ModuleDetails[] = await tx.query(
+        `WITH inserted AS (
+           INSERT INTO subject_modules (subject, period, teacher_id, semester, year, created_by_id)
+           VALUES ($1,$2,$3,$4,$5,$6) RETURNING *
+         )
+         SELECT ${detailColumns()} FROM inserted m JOIN users teacher ON teacher.id=m.teacher_id`,
+        [input.subject, `${input.semester} семестр ${input.year}`, teacherId, input.semester, input.year, actorId],
       );
       return row;
     }, ({ id }) => ({ objectId: id }));
@@ -137,11 +207,11 @@ export class SubjectModules {
       await lockModule(tx, id);
       await this.requireAction(actorId, id, { type: 'manageParticipants' }, tx);
       if (add) await requireParticipant(tx, actorId, target, targetId);
-      const table = group ? 'module_groups' : 'module_students';
-      const column = group ? 'class_id' : 'student_id';
+      const classId = group ? targetId : await individualGroup(tx, targetId, add);
+      if (!classId) return;
       await tx.query(add
-        ? `INSERT INTO ${table} (module_id,${column}) VALUES ($1,$2) ON CONFLICT DO NOTHING`
-        : `DELETE FROM ${table} WHERE module_id=$1 AND ${column}=$2`, [id, targetId]);
+        ? 'INSERT INTO module_groups (module_id, class_id) VALUES ($1,$2) ON CONFLICT DO NOTHING'
+        : 'DELETE FROM module_groups WHERE module_id=$1 AND class_id=$2', [id, classId]);
     });
   }
 }
@@ -162,8 +232,16 @@ async function requireTeacher(db: QueryDatabase, id: string): Promise<void> {
 async function requireParticipant(db: QueryDatabase, actorId: string, target: ParticipantType, id: string): Promise<void> {
   const [row]: { linked: boolean }[] = target === 'groups'
     ? await db.query(`
-      SELECT EXISTS (SELECT 1 FROM class_tutors ct WHERE ct.class_id=c.id AND ct.tutor_id=$2) AS linked
-      FROM classes c WHERE c.id=$1 AND c.deleted_at IS NULL FOR SHARE`, [id, actorId])
+      SELECT CASE WHEN c.individual_student_id IS NULL THEN EXISTS (
+        SELECT 1 FROM class_tutors ct WHERE ct.class_id=c.id AND ct.tutor_id=$2
+      ) ELSE EXISTS (
+        SELECT 1 FROM tutor_students ts WHERE ts.student_id=c.individual_student_id AND ts.tutor_id=$2
+      ) END AS linked
+      FROM classes c WHERE c.id=$1 AND c.deleted_at IS NULL AND (c.individual_student_id IS NULL OR EXISTS (
+        SELECT 1 FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id AND r.name='student'
+        WHERE u.id=c.individual_student_id AND u.is_active AND u.blocked_at IS NULL
+          AND u.deleted_at IS NULL AND u.student_archived_at IS NULL
+      )) FOR SHARE`, [id, actorId])
     : await db.query(`
       SELECT EXISTS (SELECT 1 FROM tutor_students ts WHERE ts.student_id=u.id AND ts.tutor_id=$2) AS linked
       FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id AND r.name='student'
@@ -173,14 +251,30 @@ async function requireParticipant(db: QueryDatabase, actorId: string, target: Pa
   if (!row.linked && !isModuleStaff(await activeRoles(db, actorId))) throw new ForbiddenException();
 }
 
+async function individualGroup(db: QueryDatabase, studentId: string, add: boolean): Promise<string | undefined> {
+  if (add) {
+    await db.query(`
+      WITH created AS (
+        INSERT INTO classes (name, individual_student_id)
+        SELECT left('Индивидуально: ' || full_name, 255), id FROM users WHERE id=$1
+        ON CONFLICT (individual_student_id) DO NOTHING RETURNING id, individual_student_id
+      )
+      INSERT INTO class_students (class_id, student_id) SELECT id, individual_student_id FROM created`, [studentId]);
+  }
+  const [group]: { id: string }[] = await db.query('SELECT id FROM classes WHERE individual_student_id=$1', [studentId]);
+  return group?.id;
+}
+
 function summaryColumns(): string {
   return `m.id, m.subject, m.period, jsonb_build_object('id', teacher.id, 'fullName', teacher.full_name) AS teacher`;
 }
 
+function detailColumns(): string {
+  return `${summaryColumns()}, m.semester, m.year, m.created_by_id AS "createdById"`;
+}
+
 function enrollmentsSql(): string {
   return `enrollments AS (
-    SELECT module_id, student_id, NULL::uuid AS class_id FROM module_students
-    UNION ALL
     SELECT mg.module_id, cs.student_id, mg.class_id FROM module_groups mg
     JOIN classes c ON c.id=mg.class_id AND c.deleted_at IS NULL JOIN class_students cs ON cs.class_id=c.id
   )`;

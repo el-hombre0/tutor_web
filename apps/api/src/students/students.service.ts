@@ -91,7 +91,7 @@ export class StudentsService {
         COALESCE((
           SELECT jsonb_agg(jsonb_build_object('id', c.id, 'name', c.name) ORDER BY c.name, c.id)
           FROM classes c
-          WHERE s.status = 'active' AND s.eligible AND c.deleted_at IS NULL
+          WHERE s.status = 'active' AND s.eligible AND c.deleted_at IS NULL AND c.individual_student_id IS NULL
             AND ('admin' = ANY($2) OR (s.as_direct_tutor AND c.id IN (SELECT id FROM tutor_groups)))
             AND NOT EXISTS (SELECT 1 FROM class_students cs WHERE cs.student_id = s.id AND cs.class_id = c.id)
         ), '[]') AS "addableGroups",

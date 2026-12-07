@@ -79,7 +79,7 @@ export async function requestAccount(
   tokens: Partial<SessionTokens>,
   fetcher: Fetcher,
   storeRotation: (tokens: SessionTokens) => void,
-): Promise<{ kind: 'account'; code: string; canAccessUserRegistry: boolean; canAccessAudit: boolean; canAccessStudents: boolean; canAccessStudentModules: boolean; canAccessGroups: boolean; canReviewRegistrations: boolean } | Expired | AuthError> {
+): Promise<{ kind: 'account'; code: string; canAccessUserRegistry: boolean; canAccessAudit: boolean; canAccessStudents: boolean; canAccessStudentModules: boolean; canAccessModules: boolean; canAccessGroups: boolean; canReviewRegistrations: boolean } | Expired | AuthError> {
   let accessToken = tokens.accessToken;
   const result = await requestWithSession(baseUrl, tokens, fetcher, (rotated) => {
     accessToken = rotated.accessToken;
@@ -95,10 +95,11 @@ export async function requestAccount(
         const access = await requestWithSession(baseUrl, { accessToken }, fetcher, storeRotation, path, { method: 'HEAD' });
         return access.kind === 'response' && access.response.ok;
       }
-      const [canAccessUserRegistry, canAccessAudit, canAccessStudents, canAccessStudentModules, canAccessGroups, canReviewRegistrations] = await Promise.all([
-        canAccess('/users'), canAccess('/audit'), canAccess('/students'), canAccess('/students/modules/access'), canAccess('/classes'), canAccess('/registration-requests'),
+      const [canAccessUserRegistry, canAccessAudit, canAccessStudents, canAccessStudentModules, canAccessModules, canAccessGroups, canReviewRegistrations] = await Promise.all([
+        canAccess('/users'), canAccess('/audit'), canAccess('/students'), canAccess('/students/modules/access'),
+        canAccess('/modules'), canAccess('/classes'), canAccess('/registration-requests'),
       ]);
-      return { kind: 'account', code: data.code, canAccessUserRegistry, canAccessAudit, canAccessStudents, canAccessStudentModules, canAccessGroups, canReviewRegistrations };
+      return { kind: 'account', code: data.code, canAccessUserRegistry, canAccessAudit, canAccessStudents, canAccessStudentModules, canAccessModules, canAccessGroups, canReviewRegistrations };
     }
   }
   return { kind: 'error', message: 'Не удалось получить данные аккаунта. Попробуйте позже.' };

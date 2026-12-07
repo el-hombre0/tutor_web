@@ -33,7 +33,7 @@ export class GroupsController {
   @ApiOkResponse({ schema: {
     type: 'object', required: ['groups', 'canCreate', 'canAssignTutors', 'tutorCandidates'],
     properties: {
-      groups: { type: 'array', items: namedSchema('name') },
+      groups: { type: 'array', items: groupSchema() },
       canCreate: { type: 'boolean' },
       canAssignTutors: { type: 'boolean' },
       tutorCandidates: { type: 'array', items: namedSchema('fullName'), description: 'Eligible teachers for administrators.' },
@@ -47,9 +47,9 @@ export class GroupsController {
   @Get(':id')
   @Header('Cache-Control', 'no-store')
   @ApiOkResponse({ schema: {
-    type: 'object', required: ['id', 'name', 'tutors', 'students', 'studentCandidates', 'canManage'],
+    type: 'object', required: ['id', 'name', 'type', 'tutors', 'students', 'studentCandidates', 'canManage'],
     properties: {
-      ...namedSchema('name').properties,
+      ...groupSchema().properties,
       tutors: { type: 'array', items: namedSchema('fullName') },
       students: { type: 'array', items: namedSchema('fullName'), description: 'Active roster for group managers.' },
       studentCandidates: { type: 'array', items: namedSchema('fullName'), description: 'Eligible pupils the caller can add.' },
@@ -70,7 +70,7 @@ export class GroupsController {
       tutorId: { type: 'string', format: 'uuid', description: 'Required for administrators without a tutor role. Tutors can assign themselves.' },
     },
   } })
-  @ApiCreatedResponse({ description: 'The created group.', schema: namedSchema('name') })
+  @ApiCreatedResponse({ description: 'The created group.', schema: groupSchema() })
   @ApiBadRequestResponse({ description: 'Invalid group name or teacher.' })
   @ApiNotFoundResponse({ description: 'Teacher not found.' })
   create(
@@ -98,10 +98,19 @@ export class GroupsController {
   @Delete(':id')
   @HttpCode(204)
   @ApiNoContentResponse()
+  @ApiBadRequestResponse({ description: 'Individual groups are detached via the module API.' })
   @ApiNotFoundResponse({ description: 'Group not found.' })
   remove(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string): Promise<void> {
     return this.groups.remove(request.auth.userId, id);
   }
+}
+
+function groupSchema() {
+  const schema = namedSchema('name');
+  return {
+    ...schema, required: [...schema.required, 'type'],
+    properties: { ...schema.properties, type: { type: 'string', enum: ['regular', 'individual'] } },
+  };
 }
 
 function groupName(body: unknown, allowTutor = false): string {
