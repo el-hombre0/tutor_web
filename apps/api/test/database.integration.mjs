@@ -150,6 +150,11 @@ try {
     await auth.logout({ refreshToken: profileTokens.refreshToken });
     await assert.rejects(auth.updateOwnProfile(sub, profileSession.sessionId, updated), { status: 401 });
     await dataSource.undoLastMigration();
+    assert.deepEqual(await dataSource.query(`
+      SELECT to_regclass('subject_modules') AS modules, to_regclass('module_groups') AS groups,
+             to_regclass('module_students') AS students, to_regclass('materials') IS NOT NULL AS "materialsPreserved"`),
+    [{ modules: null, groups: null, students: null, materialsPreserved: true }]);
+    await dataSource.undoLastMigration();
     assert.deepEqual(await dataSource.query("SELECT to_regclass('materials') AS name"), [{ name: null }]);
     assert.deepEqual(await dataSource.query('SELECT name FROM classes WHERE id=$1', [stageThreeClassId]), [{ name: 'Stage three' }]);
     await dataSource.undoLastMigration();

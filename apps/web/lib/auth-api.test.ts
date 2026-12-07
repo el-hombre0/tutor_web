@@ -46,6 +46,10 @@ test('retries the protected request with the rotated access token', async () => 
       assert.equal(init.method, 'HEAD');
       return new Response(null, { status: 200 });
     }
+    if (url.endsWith('/students/modules/access')) {
+      assert.equal(init.method, 'HEAD');
+      return new Response(null, { status: 403 });
+    }
     if (url.endsWith('/classes')) {
       assert.equal(init.method, 'HEAD');
       return new Response(null, { status: 200 });
@@ -56,8 +60,8 @@ test('retries the protected request with the rotated access token', async () => 
     }
     return Response.json({ code: 'A'.repeat(32) });
   }, (tokens) => stored.push(tokens));
-  assert.deepEqual(calls, ['Bearer a.b.c', 'refresh', ...Array(6).fill('Bearer d.e.f')]);
-  assert.deepEqual(result, { kind: 'account', code: 'A'.repeat(32), canAccessUserRegistry: true, canAccessAudit: false, canAccessStudents: true, canAccessGroups: true, canReviewRegistrations: true });
+  assert.deepEqual(calls, ['Bearer a.b.c', 'refresh', ...Array(7).fill('Bearer d.e.f')]);
+  assert.deepEqual(result, { kind: 'account', code: 'A'.repeat(32), canAccessUserRegistry: true, canAccessAudit: false, canAccessStudents: true, canAccessStudentModules: false, canAccessGroups: true, canReviewRegistrations: true });
 });
 
 test('a rejected refresh does not overwrite cookies from a competing request', async () => {
@@ -98,8 +102,9 @@ test('independently checks access to the registry and audit journal', async () =
     if (url.endsWith('/auth/me/code')) return Response.json({ code: 'A'.repeat(32) });
     assert.equal(init.method, 'HEAD');
     if (url === 'http://localhost:3001/audit') return new Response(null, { status: 200 });
+    if (url === 'http://localhost:3001/students/modules/access') return new Response(null, { status: 200 });
     assert.ok(['/users', '/students', '/classes', '/registration-requests'].includes(new URL(url).pathname));
     return new Response(null, { status: 403 });
   }, () => assert.fail('Cookies must remain untouched'));
-  assert.deepEqual(result, { kind: 'account', code: 'A'.repeat(32), canAccessUserRegistry: false, canAccessAudit: true, canAccessStudents: false, canAccessGroups: false, canReviewRegistrations: false });
+  assert.deepEqual(result, { kind: 'account', code: 'A'.repeat(32), canAccessUserRegistry: false, canAccessAudit: true, canAccessStudents: false, canAccessStudentModules: true, canAccessGroups: false, canReviewRegistrations: false });
 });

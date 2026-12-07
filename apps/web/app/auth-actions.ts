@@ -50,11 +50,13 @@ export interface StudentCard extends StudentSummary {
 }
 type StudentCommand =
   | { type: 'list'; q?: string; groupId?: string; status?: string }
-  | { type: 'get'; id: string };
+  | { type: 'get' | 'modules'; id: string };
+interface StudentModuleSummary { id: string; subject: string; period: string; teacher: NamedStudentContact }
 export type StudentResult =
-  | { kind: 'list'; students: StudentSummary[]; groups: StudentGroup[] }
+  | { kind: 'list'; students: StudentSummary[]; groups: StudentGroup[]; canLookupModules: boolean }
   | { kind: 'card'; student: StudentCard }
-  | { kind: 'expired' | 'forbidden' }
+  | { kind: 'modules'; modules: StudentModuleSummary[] }
+  | { kind: 'expired' | 'forbidden' | 'module-lookup' }
   | { kind: 'error'; message: string };
 
 export interface GroupDirectory {
@@ -242,17 +244,16 @@ export async function auditAction(beforeId?: string): Promise<AuditResult> {
   return { kind: 'error', message: 'Не удалось загрузить журнал аудита.' };
 }
 
-/** Loads the pupil directory or one card with the current session. */
+/** Loads the pupil directory, a card or its independently authorized module list. */
 export async function studentsAction(command: StudentCommand): Promise<StudentResult> {
   if (!await allowSessionAction()) return rejectedOrigin();
   const invalid = { kind: 'error', message: 'Проверьте параметры запроса.' } as const;
-  const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   let path: string;
-  if (command?.type === 'get' && typeof command.id === 'string' && uuid.test(command.id)) {
-    path = `/students/${command.id}`;
+  if ((command?.type === 'get' || command?.type === 'modules') && isUuid(command.id)) {
+    path = `/students/${command.id}${command.type === 'modules' ? '/modules' : ''}`;
   } else if (command?.type === 'list') {
     const { q = '', groupId = '', status = 'active' } = command;
-    if (typeof q !== 'string' || q.length > 255 || typeof groupId !== 'string' || (groupId && !uuid.test(groupId))
+    if (typeof q !== 'string' || q.length > 255 || (groupId !== '' && !isUuid(groupId))
       || !['active', 'archived', 'all'].includes(status)) return invalid;
     const query = new URLSearchParams({ q, status });
     if (groupId) query.set('groupId', groupId);
@@ -262,14 +263,22 @@ export async function studentsAction(command: StudentCommand): Promise<StudentRe
   const jar = await cookies();
   const result = await requestWithSession(apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens), path);
   if (result.kind !== 'response') return result;
+  if (command.type === 'list' && (result.response.ok || result.response.status === 403)) {
+    const access = await requestWithSession(apiUrl(), readTokens(jar), fetch, (tokens) => writeTokens(jar, tokens),
+      '/students/modules/access', { method: 'HEAD' });
+    const canLookupModules = access.kind === 'response' && access.response.ok;
+    if (result.response.ok) {
+      const { students, groups } = await result.response.json();
+      return { kind: 'list', students, groups, canLookupModules };
+    }
+    if (access.kind !== 'response') return access;
+    return { kind: canLookupModules ? 'module-lookup' : 'forbidden' };
+  }
   if (result.response.status === 403) return { kind: 'forbidden' };
   if (result.response.status === 404) return { kind: 'error', message: 'Карточка ученика не найдена.' };
   if (result.response.status === 400) return invalid;
   if (result.response.ok) {
-    if (command.type === 'list') {
-      const { students, groups } = await result.response.json();
-      return { kind: 'list', students, groups };
-    }
+    if (command.type === 'modules') return { kind: 'modules', modules: await result.response.json() };
     return { kind: 'card', student: await result.response.json() };
   }
   return { kind: 'error', message: 'Не удалось загрузить данные об учениках.' };

@@ -57,6 +57,7 @@ export function StudentDirectory() {
   }
   if (!directory) return <p role="status">Загружаем список…</p>;
   if (directory.kind === 'forbidden') return <p role="alert">У вас нет доступа к списку учеников.</p>;
+  if (directory.kind === 'module-lookup') return <StudentModuleLookup />;
   if (directory.kind !== 'list') {
     return (
       <div className="space-y-4">
@@ -70,6 +71,12 @@ export function StudentDirectory() {
 
   return (
     <div className="space-y-6">
+      {directory.canLookupModules && (
+        <details className="space-y-4">
+          <summary className="cursor-pointer text-sm font-medium">Найти модули по ID ученика</summary>
+          <StudentModuleLookup />
+        </details>
+      )}
       <form className="grid items-end gap-3 sm:grid-cols-[2fr_1fr_1fr_auto]" onSubmit={(event) => {
         event.preventDefault();
         const values = new FormData(event.currentTarget);
@@ -145,6 +152,7 @@ export function StudentDirectory() {
                 <dd className="mt-1 text-sm">{statusLabel(card.student.status)}</dd>
               </div>
             </dl>
+            <StudentModules studentId={card.student.id} />
             <StudentRelationships student={card.student} onRefresh={async (id) => {
               const next = await load({ type: 'get', id });
               setCard((current) => current?.kind === 'card' && current.student.id === id ? next : current);
@@ -155,5 +163,53 @@ export function StudentDirectory() {
         )}
       </div>
     </div>
+  );
+}
+
+function StudentModuleLookup() {
+  const [studentId, setStudentId] = useState('');
+  return (
+    <div className="max-w-xl space-y-5">
+      <form className="flex flex-wrap items-end gap-3" onSubmit={(event) => {
+        event.preventDefault();
+        setStudentId(String(new FormData(event.currentTarget).get('studentId')).trim());
+      }}>
+        <label className="min-w-0 flex-1 space-y-1 text-sm">
+          ID ученика
+          <Input name="studentId" maxLength={36} required />
+        </label>
+        <Button type="submit">Показать модули</Button>
+      </form>
+      {studentId && <StudentModules key={studentId} studentId={studentId} />}
+    </div>
+  );
+}
+
+function StudentModules({ studentId }: { studentId: string }) {
+  const [result, setResult] = useState<StudentResult>();
+  useEffect(() => {
+    let active = true;
+    void load({ type: 'modules', id: studentId }).then((response) => { if (active) setResult(response); });
+    return () => { active = false; };
+  }, [studentId]);
+
+  return (
+    <section className="space-y-2 border-t border-[#d8ded5] pt-4">
+      <h3 className="text-sm font-semibold">Предметные модули</h3>
+      {!result && <p className="text-sm" role="status">Загружаем модули…</p>}
+      {result?.kind === 'expired' && <Button asChild><Link href="/login">Войти в аккаунт</Link></Button>}
+      {result?.kind === 'forbidden' && <p className="text-sm" role="alert">У вас нет доступа к модулям этого ученика.</p>}
+      {result?.kind === 'error' && <p className="text-sm" role="alert">{result.message}</p>}
+      {result?.kind === 'modules' && (result.modules.length ? (
+        <ul className="divide-y rounded-lg border border-[#d8ded5] bg-white">
+          {result.modules.map(({ id, subject, period, teacher }) => (
+            <li key={id} className="space-y-1 px-3 py-2 text-sm">
+              <p className="font-medium">{subject}</p>
+              <p className="text-[#50655b]">{period} · {teacher.fullName}</p>
+            </li>
+          ))}
+        </ul>
+      ) : <p className="text-sm">У ученика пока нет модулей.</p>)}
+    </section>
   );
 }

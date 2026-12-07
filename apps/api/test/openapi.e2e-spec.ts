@@ -22,6 +22,8 @@ import { MaterialsController } from '../src/materials/materials.controller.js';
 import { MaterialUploads } from '../src/materials/material-uploads.service.js';
 import { MaterialLibraryController } from '../src/materials/material-library.controller.js';
 import { MaterialLibrary } from '../src/materials/material-library.service.js';
+import { SubjectModulesController } from '../src/subject-modules/subject-modules.controller.js';
+import { SubjectModules } from '../src/subject-modules/subject-modules.service.js';
 
 describe('OpenAPI (e2e)', () => {
   let app: INestApplication | undefined;
@@ -32,7 +34,7 @@ describe('OpenAPI (e2e)', () => {
 
   it('serves Swagger UI and documents the contracts for all API routes', async () => {
     const module = await Test.createTestingModule({
-      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController, GroupsController, MaterialsController, MaterialLibraryController],
+      controllers: [AppController, AuthController, UsersController, AuditController, AccountWorkflowsController, StudentsController, GroupsController, MaterialsController, MaterialLibraryController, SubjectModulesController],
       providers: [
         { provide: AppService, useValue: {} },
         { provide: AuthService, useValue: {} },
@@ -44,6 +46,7 @@ describe('OpenAPI (e2e)', () => {
         { provide: GroupsService, useValue: {} },
         { provide: MaterialUploads, useValue: {} },
         { provide: MaterialLibrary, useValue: {} },
+        { provide: SubjectModules, useValue: {} },
       ],
     })
       .overrideGuard(ThrottlerGuard)
@@ -158,6 +161,18 @@ describe('OpenAPI (e2e)', () => {
     expect(paths['/students/{id}'].get.responses[200].content['application/json'].schema.required).toEqual(
       ['id', 'fullName', 'status', 'parents', 'tutors', 'groupTutors', 'groups', 'addableGroups', 'canManageRelationships', 'canFinishEducation'],
     );
+    for (const operation of [
+      paths['/students/modules/access'].head, paths['/students/{id}/modules'].get,
+      paths['/modules'].post, paths['/modules/{id}'].get, paths['/modules/{id}/roster'].get,
+      paths['/modules/{id}/teacher/{teacherId}'].put,
+      paths['/modules/{id}/{participants}/{participantId}'].put,
+      paths['/modules/{id}/{participants}/{participantId}'].delete,
+    ]) {
+      expect(operation.security).toEqual([{ bearer: [] }]);
+      expect(operation.responses).toHaveProperty('403');
+    }
+    expect(paths['/students/{id}/modules'].get.responses[200].content['application/json'].schema.items.required)
+      .toEqual(['id', 'subject', 'period', 'teacher']);
     const educationPreview = paths['/students/{id}/{operation}/preview'].post;
     const educationConfirm = paths['/students/{id}/{operation}'].post;
     expect(educationPreview.security).toEqual([{ bearer: [] }]);

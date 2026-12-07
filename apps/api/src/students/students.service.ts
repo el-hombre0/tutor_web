@@ -34,7 +34,7 @@ export class StudentsService {
   async list(actorId: string, filters: StudentFilters): Promise<StudentDirectory> {
     const roles = await this.assertAccess(actorId);
     const [directory]: StudentDirectory[] = await this.db.query(
-      this.scopeSql() + `,
+      studentScopeSql() + `,
       matching_students AS (
         SELECT id, "fullName", status FROM student_scope s
         WHERE (full_access OR as_parent OR as_tutor)
@@ -61,7 +61,7 @@ export class StudentsService {
   async get(actorId: string, id: string): Promise<StudentCard> {
     const roles = await this.assertAccess(actorId);
     const [result]: Array<StudentCard & { visible: boolean }> = await this.db.query(
-      this.scopeSql() + `
+      studentScopeSql() + `
       SELECT s.id, s."fullName", s.status, (s.full_access OR s.as_parent OR s.as_tutor) AS visible,
         COALESCE((
           SELECT jsonb_agg(jsonb_build_object('id', u.id, 'fullName', u.full_name) ORDER BY u.full_name, u.id)
@@ -105,9 +105,11 @@ export class StudentsService {
     if (!visible) throw new ForbiddenException();
     return card;
   }
+}
 
-  private scopeSql() {
-    return `WITH tutor_groups AS (
+/** Defines current stage-three access to student cards using actor, roles and optional student ID parameters. */
+export function studentScopeSql() {
+  return `WITH tutor_groups AS (
       SELECT c.id, c.name FROM class_tutors ct
       JOIN classes c ON c.id = ct.class_id AND c.deleted_at IS NULL
       WHERE ct.tutor_id = $1 AND 'tutor' = ANY($2::text[])
@@ -141,5 +143,4 @@ export class StudentsService {
       JOIN classes c ON c.id = cs.class_id AND c.deleted_at IS NULL
       WHERE s.full_access OR s.as_parent OR (s.as_tutor AND c.id IN (SELECT id FROM tutor_groups))
     )`;
-  }
 }

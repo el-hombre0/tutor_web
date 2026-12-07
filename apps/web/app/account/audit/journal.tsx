@@ -116,6 +116,12 @@ function actionLabel(action: string) {
     'class.created': 'Создание группы',
     'class.renamed': 'Переименование группы',
     'class.deleted': 'Удаление группы',
+    'module.created': 'Создание предметного модуля',
+    'module.teacher_assigned': 'Назначение преподавателя модуля',
+    'module.group_added': 'Подключение группы к модулю',
+    'module.group_removed': 'Отключение группы от модуля',
+    'module.student_added': 'Добавление ученика в модуль',
+    'module.student_removed': 'Исключение ученика из модуля',
     'student.education_finished': 'Завершение обучения у репетитора',
     'student.archived': 'Архивирование учебной карточки',
     'student.transferred': 'Передача ученика',
@@ -136,6 +142,7 @@ function objectLabel(objectType: string) {
     user: 'Учётная запись', registration_request: 'Заявка', session: 'Сессия',
     parent_student: 'Родитель и ученик', tutor_student: 'Репетитор и ученик',
     class: 'Группа', class_student: 'Класс и ученик', class_tutor: 'Класс и репетитор',
+    module: 'Предметный модуль',
   };
   return labels[objectType] ?? objectType;
 }
