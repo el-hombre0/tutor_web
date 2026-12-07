@@ -3,8 +3,8 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { createModuleAction, type ModuleCreateResult, type ModuleCreationOptions } from '@/app/auth-actions';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { withSessionLock } from '@/lib/session-lock';
+import { ModuleFields } from './module-fields';
 
 /** Lets an eligible account create a module and open its new card. */
 export function CreateModule({ options }: { options: ModuleCreationOptions }) {
@@ -36,24 +36,7 @@ export function CreateModule({ options }: { options: ModuleCreationOptions }) {
       }}>
       <h2 className="text-lg font-semibold">Новый учебный модуль</h2>
       <fieldset disabled={pending} className="min-w-0 space-y-4">
-        <label className="block space-y-1 text-sm font-medium">
-          Предмет
-          <Input name="subject" required maxLength={255} />
-        </label>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block space-y-1 text-sm font-medium">
-            Семестр
-            <select name="semester" className={selectClass} defaultValue="" required>
-              <option value="" disabled>Выберите семестр</option>
-              <option value="1">1-й семестр</option>
-              <option value="2">2-й семестр</option>
-            </select>
-          </label>
-          <label className="block space-y-1 text-sm font-medium">
-            Год
-            <Input name="year" type="text" inputMode="numeric" pattern="[1-9][0-9]{3}" maxLength={4} required />
-          </label>
-        </div>
+        <ModuleFields />
         {canAssignTeacher ? (
           <label className="block space-y-1 text-sm font-medium">
             Преподаватель

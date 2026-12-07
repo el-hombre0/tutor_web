@@ -13,7 +13,7 @@ export class SubjectModulesController {
   constructor(
     @Inject(SubjectModules) private readonly modules: Pick<SubjectModules,
       'requireTechnicalLookup' | 'listForStudent' | 'requireListAccess' | 'list' | 'creationOptions'
-      | 'requireAction' | 'roster' | 'participants' | 'create' | 'assignTeacher' | 'setParticipant' | 'replaceParticipant'>,
+      | 'requireAction' | 'roster' | 'participants' | 'create' | 'update' | 'assignTeacher' | 'setParticipant' | 'replaceParticipant'>,
   ) {}
 
   /** Checks the technical lookup independently of the pupil directory. */
@@ -71,8 +71,8 @@ export class SubjectModulesController {
   @Get('modules/:id')
   @Header('Cache-Control', 'no-store')
   @ApiOkResponse({ schema: {
-    ...detailsSchema(), required: [...detailsSchema().required, 'groups'],
-    properties: { ...detailsSchema().properties, groups: {
+    ...detailsSchema(), required: [...detailsSchema().required, 'groups', 'canEdit', 'showGroupmates'],
+    properties: { ...detailsSchema().properties, canEdit: { type: 'boolean' }, showGroupmates: { type: 'boolean' }, groups: {
       type: 'array', description: 'Linked groups, visible to module managers.', items: {
         type: 'object', required: ['id', 'name', 'type'],
         properties: { ...namedSchema('name').properties, type: { type: 'string', enum: ['regular', 'individual'] } },
@@ -113,24 +113,22 @@ export class SubjectModulesController {
 
   /** Creates a module led by the actor or an eligible teacher selected by staff. */
   @Post('modules')
-  @ApiBody({ schema: {
-    type: 'object', additionalProperties: false, required: ['subject'],
-    oneOf: [
-      { required: ['semester', 'year'], not: { required: ['period'] } },
-      { required: ['period'], not: { anyOf: [{ required: ['semester'] }, { required: ['year'] }] } },
-    ],
-    properties: {
-      subject: { type: 'string', minLength: 1, maxLength: 255 },
-      semester: { type: 'integer', enum: [1, 2] },
-      year: { type: 'integer', minimum: 1000, maximum: 9999 },
-      period: { type: 'string', pattern: '^[12] семестр [1-9][0-9]{3}$', deprecated: true },
-      teacherId: { type: 'string', format: 'uuid' },
-    },
-  } })
+  @ApiBody({ schema: moduleBodySchema() })
   @ApiCreatedResponse({ schema: detailsSchema() })
   @ApiBadRequestResponse({ description: 'Invalid module data or ineligible teacher.' })
   async create(@Req() request: AuthenticatedRequest, @Body() body: unknown): Promise<ModuleDetails> {
     return this.modules.create(request.auth.userId, await parseModule(body));
+  }
+
+  /** Edits the module as its tutor creator or an administrator. */
+  @Patch('modules/:id')
+  @HttpCode(204)
+  @ApiBody({ schema: moduleBodySchema() })
+  @ApiNoContentResponse()
+  @ApiBadRequestResponse({ description: 'Invalid module data or ineligible teacher.' })
+  @ApiNotFoundResponse({ description: 'Module not found.' })
+  async update(@Req() request: AuthenticatedRequest, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown): Promise<void> {
+    await this.modules.update(request.auth.userId, id, await parseModule(body));
   }
 
   /** Changes the current teacher using staff privileges. */
@@ -232,6 +230,23 @@ function summarySchema() {
     type: 'object', required: ['id', 'subject', 'period', 'teacher'],
     properties: { id: { type: 'string', format: 'uuid' }, subject: { type: 'string' },
       period: { type: 'string' }, teacher: namedSchema('fullName') },
+  };
+}
+
+function moduleBodySchema() {
+  return {
+    type: 'object', additionalProperties: false, required: ['subject'],
+    oneOf: [
+      { required: ['semester', 'year'], not: { required: ['period'] } },
+      { required: ['period'], not: { anyOf: [{ required: ['semester'] }, { required: ['year'] }] } },
+    ],
+    properties: {
+      subject: { type: 'string', minLength: 1, maxLength: 255 },
+      semester: { type: 'integer', enum: [1, 2] },
+      year: { type: 'integer', minimum: 1000, maximum: 9999 },
+      period: { type: 'string', pattern: '^[12] семестр [1-9][0-9]{3}$', deprecated: true },
+      teacherId: { type: 'string', format: 'uuid' },
+    },
   };
 }
 

@@ -148,7 +148,20 @@ export async function checkStudents(db, auth) {
     const reassigned = (await api.get('/modules/' + techModule.id).set(otherHeaders).expect(200)).body;
     assert.equal(reassigned.teacher.id, other.id);
     assert.equal(reassigned.createdById, tech.id);
-    assert.deepEqual((await api.get(modulePath).set(enrolledHeaders).expect(200)).body.groups, []);
+    const enrolledModule = (await api.get(modulePath).set(enrolledHeaders).expect(200)).body;
+    assert.deepEqual(enrolledModule.groups, []);
+    assert.equal(enrolledModule.showGroupmates, true);
+    for (const headers of [tutorHeaders, adminHeaders, techHeaders]) {
+      assert.equal((await api.get(modulePath).set(headers).expect(200)).body.showGroupmates, false);
+    }
+    await db.query("INSERT INTO user_roles SELECT $1,id FROM roles WHERE name='tutor'", [groupOnly.id]);
+    try {
+      const { body: dualRoleModule } = await api.get(modulePath).set(enrolledHeaders).expect(200);
+      assert.equal(dualRoleModule.canEdit, false);
+      assert.equal(dualRoleModule.showGroupmates, false);
+    } finally {
+      await db.query("DELETE FROM user_roles WHERE user_id=$1 AND role_id=(SELECT id FROM roles WHERE name='tutor')", [groupOnly.id]);
+    }
     const { body: roster } = await api.get(modulePath + '/roster').set(enrolledHeaders).expect(200);
     assert.deepEqual(roster, { participants: [{ fullName: 'Ученик Двойной' }, { fullName: 'Ученик Прямой' }],
       groupmates: [{ fullName: 'Ученик Двойной' }] });
@@ -304,6 +317,40 @@ export async function checkStudents(db, auth) {
     assert.equal((await db.query('SELECT count(*)::int AS count FROM class_students WHERE class_id=$1', [group.id]))[0].count, 2);
     await api.delete(springPath + '/groups/' + emptyGroup.id).set(tutorHeaders).expect(204);
     await api.delete(springPath + '/groups/' + hiddenGroup.id).set(adminHeaders).expect(204);
+
+    const { body: editable } = await api.post('/modules').set(tutorHeaders).send({ ...moduleInput, subject: 'Редактируемый модуль' }).expect(201);
+    const editPath = '/modules/' + editable.id;
+    await api.put(editPath + '/groups/' + group.id).set(tutorHeaders).expect(204);
+    await api.put(editPath + '/teacher/' + other.id).set(adminHeaders).expect(204);
+    assert.equal((await api.get(editPath).set(tutorHeaders).expect(200)).body.canEdit, true);
+    assert.equal((await api.get(editPath).set(otherHeaders).expect(200)).body.canEdit, false);
+    assert.equal((await api.get(editPath).set(enrolledHeaders).expect(200)).body.canEdit, false);
+    assert.ok(moduleIds(await api.get('/modules').set(tutorHeaders).expect(200)).includes(editable.id));
+    await api.get(editPath + '/roster').set(tutorHeaders).expect(403);
+    const changes = { subject: ' Алгебра и геометрия ', semester: 2, year: 2027 };
+    await api.patch(editPath).send(changes).expect(401);
+    await api.patch(editPath).set(otherHeaders).send(changes).expect(403);
+    await api.patch(editPath).set(enrolledHeaders).send(changes).expect(403);
+    await api.patch(editPath).set(parentHeaders).send(changes).expect(403);
+    await api.patch(editPath).set(tutorHeaders).send({ ...changes, teacherId: tutor.id }).expect(403);
+    await api.patch(editPath).set(tutorHeaders).send({ ...changes, year: 999 }).expect(400);
+    await api.patch(editPath).set(tutorHeaders).send(changes).expect(204);
+    const { body: editedModule } = await api.get(editPath).set(enrolledHeaders).expect(200);
+    assert.equal(editedModule.subject, changes.subject.trim());
+    assert.equal(editedModule.period, '2 семестр 2027');
+    assert.equal(editedModule.createdById, tutor.id);
+    assert.equal(editedModule.teacher.id, other.id);
+    await api.patch(editPath).set(adminHeaders).send({ ...changes, teacherId: groupOnly.id }).expect(400);
+    await api.patch(editPath).set(adminHeaders).send({ ...changes, subject: 'Изменено администратором' }).expect(204);
+    await api.patch(editPath).set(techHeaders).send({ ...changes, subject: 'Изменено техадминистратором', teacherId: tutor.id }).expect(204);
+    const { body: afterEdit } = await api.get(editPath).set(adminHeaders).expect(200);
+    assert.equal(afterEdit.subject, 'Изменено техадминистратором');
+    assert.equal(afterEdit.teacher.id, tutor.id);
+    assert.equal(afterEdit.createdById, tutor.id);
+    assert.deepEqual(afterEdit.groups.map(({ id }) => id), [group.id]);
+    assert.deepEqual(await db.query("SELECT actor_id FROM audit_events WHERE action='module.updated' AND object_id=$1 AND result='success' ORDER BY id", [editable.id]),
+      [tutor, admin, tech].map(({ id }) => ({ actor_id: id })));
+    await api.delete(editPath + '/groups/' + group.id).set(tutorHeaders).expect(204);
 
     await db.query('UPDATE users SET student_archived_at = now() WHERE id = $1', [groupOnly.id]);
     assert.deepEqual(ids(await api.get('/students?status=archived').set(tutorHeaders).expect(200)), [groupOnly.id]);

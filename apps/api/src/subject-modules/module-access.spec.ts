@@ -3,10 +3,11 @@ import { canAccessModule, canChooseModuleTeacher, type ModuleAction } from './mo
 describe('subject module permissions', () => {
   const moduleId = 'math';
   const teacherId = 'teacher';
+  const module = { id: moduleId, teacherId, createdById: 'creator' };
   const assignment = { moduleId, id: 'hw', assignedToActor: true };
   const submission = { assignmentId: 'hw', authorId: 'student' };
   const actions: ModuleAction[] = [
-    { type: 'open' }, { type: 'roster' }, { type: 'readMaterials' }, { type: 'readHomework', assignment }, { type: 'manageParticipants' },
+    { type: 'open' }, { type: 'edit' }, { type: 'roster' }, { type: 'readMaterials' }, { type: 'readHomework', assignment }, { type: 'manageParticipants' },
     { type: 'publishMaterials' }, { type: 'manageHomework' },
     { type: 'submitHomework', assignment }, { type: 'readSubmission', assignment, submission },
     { type: 'reviewHomework', assignment, submission },
@@ -14,9 +15,11 @@ describe('subject module permissions', () => {
 
   it.each([
     ['teacher', ['tutor'], false, ['open', 'roster', 'readMaterials', 'readHomework', 'manageParticipants', 'publishMaterials', 'manageHomework', 'reviewHomework']],
+    ['creator', ['tutor'], false, ['open', 'edit']],
+    ['creator', ['student'], false, []],
     ['outsider', ['tutor'], false, []],
-    ['staff', ['admin'], false, ['open', 'roster', 'readMaterials', 'readHomework', 'manageParticipants', 'publishMaterials', 'manageHomework', 'reviewHomework']],
-    ['technical', ['tech_admin'], false, ['open', 'roster', 'readMaterials', 'readHomework', 'manageParticipants', 'publishMaterials', 'manageHomework', 'reviewHomework']],
+    ['staff', ['admin'], false, ['open', 'edit', 'roster', 'readMaterials', 'readHomework', 'manageParticipants', 'publishMaterials', 'manageHomework', 'reviewHomework']],
+    ['technical', ['tech_admin'], false, ['open', 'edit', 'roster', 'readMaterials', 'readHomework', 'manageParticipants', 'publishMaterials', 'manageHomework', 'reviewHomework']],
     ['parent', ['parent'], false, []],
     ['student', ['student'], true, ['open', 'roster', 'readMaterials', 'readHomework', 'submitHomework', 'readSubmission']],
     ['student', ['student'], false, []],
@@ -24,13 +27,12 @@ describe('subject module permissions', () => {
     ['student', ['student', 'tutor'], true, ['open', 'roster', 'readMaterials', 'readHomework', 'submitHomework', 'readSubmission']],
     ['teacher', [], false, []],
   ] as const)('checks each action for %s with roles %j and membership %s', (id, roles, enrolled, allowed) => {
-    expect(actions.filter(action => canAccessModule({ id, roles, enrolled }, { id: moduleId, teacherId }, action))
+    expect(actions.filter(action => canAccessModule({ id, roles, enrolled }, module, action))
       .map(action => action.type)).toEqual(allowed);
   });
 
   it('requires an assigned task in this module and checks the owner and task of a submission', () => {
     const actor = { id: 'student', roles: ['student'], enrolled: true };
-    const module = { id: moduleId, teacherId };
     expect(canAccessModule(actor, module, { type: 'submitHomework', assignment: { ...assignment, assignedToActor: false } })).toBe(false);
     expect(canAccessModule(actor, module, { type: 'submitHomework', assignment: { ...assignment, moduleId: 'foreign' } })).toBe(false);
     expect(canAccessModule(actor, module, { type: 'readSubmission', assignment, submission: { ...submission, authorId: 'peer' } })).toBe(false);

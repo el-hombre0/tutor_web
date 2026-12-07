@@ -164,6 +164,7 @@ describe('OpenAPI (e2e)', () => {
     for (const operation of [
       paths['/students/modules/access'].head, paths['/students/{id}/modules'].get,
       paths['/modules'].head, paths['/modules'].get, paths['/modules'].post, paths['/modules/{id}'].get, paths['/modules/{id}/roster'].get,
+      paths['/modules/{id}'].patch,
       paths['/modules/creation-options'].get,
       paths['/modules/{id}/teacher/{teacherId}'].put,
       paths['/modules/{id}/{participants}/{participantId}'].put,
@@ -177,7 +178,7 @@ describe('OpenAPI (e2e)', () => {
     expect(paths['/students/{id}/modules'].get.responses[200].content['application/json'].schema.items.required)
       .toEqual(['id', 'subject', 'period', 'teacher', 'canOpen']);
     expect(paths['/modules/{id}'].get.responses[200].content['application/json'].schema.required)
-      .toEqual(['id', 'subject', 'period', 'teacher', 'semester', 'year', 'createdById', 'groups']);
+      .toEqual(['id', 'subject', 'period', 'teacher', 'semester', 'year', 'createdById', 'groups', 'canEdit', 'showGroupmates']);
     const educationPreview = paths['/students/{id}/{operation}/preview'].post;
     const educationConfirm = paths['/students/{id}/{operation}'].post;
     expect(educationPreview.security).toEqual([{ bearer: [] }]);

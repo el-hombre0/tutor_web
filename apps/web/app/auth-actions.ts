@@ -52,6 +52,12 @@ type StudentCommand =
   | { type: 'list'; q?: string; groupId?: string; status?: string }
   | { type: 'get' | 'modules'; id: string };
 export interface ModuleSummary { id: string; subject: string; period: string; teacher: NamedStudentContact }
+export interface ModuleCard extends ModuleSummary {
+  semester: number | null;
+  year: number | null;
+  canEdit: boolean;
+  showGroupmates: boolean;
+}
 interface StudentModuleSummary extends ModuleSummary { canOpen: boolean }
 export type StudentResult =
   | { kind: 'list'; students: StudentSummary[]; groups: StudentGroup[]; canLookupModules: boolean }
@@ -73,7 +79,7 @@ export type ModuleParticipantChange = { kind: ModuleParticipantKind; participant
   { type: 'add' | 'remove' } | { type: 'replace'; replacementId: string }
 );
 export type ModuleResult = {
-  kind: 'module'; module: ModuleSummary; roster: ModuleRoster;
+  kind: 'module'; module: ModuleCard; roster: ModuleRoster | null;
   participants: ModuleParticipants | null; participantError: boolean;
 } | ModuleReadFailure;
 export interface ModuleCreationOptions {
@@ -329,22 +335,12 @@ export async function moduleListAction(): Promise<ModuleListResult> {
 /** Creates a module using the active session and the submitted fields. */
 export async function createModuleAction(fields: FormData): Promise<ModuleCreateResult> {
   if (!await allowSessionAction()) return rejectedOrigin();
-  const invalid = { kind: 'error', message: 'Проверьте предмет, семестр, год и преподавателя.' } as const;
-  if (!(fields instanceof FormData)) return invalid;
-  const rawSubject = fields.get('subject');
-  const subject = typeof rawSubject === 'string' ? rawSubject.trim() : '';
-  const semester = fields.get('semester');
-  const year = fields.get('year');
-  const teacherId = fields.get('teacherId');
-  if (!subject || subject.length > 255 ||
-      (semester !== '1' && semester !== '2') || typeof year !== 'string' || !/^[1-9][0-9]{3}$/.test(year) ||
-      (teacherId !== null && !isUuid(teacherId))) return invalid;
-  const result = await workflowRequest('/modules', 'POST', {
-    subject, semester: Number(semester), year: Number(year), teacherId: teacherId ?? undefined,
-  });
+  const input = moduleFormInput(fields);
+  if (!input) return invalidModuleInput();
+  const result = await workflowRequest('/modules', 'POST', input);
   if (result.kind !== 'response') return result;
   if (result.response.status === 403) return { kind: 'forbidden' };
-  if (result.response.status === 400) return invalid;
+  if (result.response.status === 400) return invalidModuleInput();
   if (result.response.status === 201) {
     const { id } = await result.response.json();
     if (isUuid(id)) return { kind: 'created', id };
@@ -352,19 +348,52 @@ export async function createModuleAction(fields: FormData): Promise<ModuleCreate
   return { kind: 'error', message: 'Не удалось создать учебный модуль.' };
 }
 
+/** Loads current teacher choices for the module edit form. */
+export async function moduleEditOptionsAction() {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  return readModulePart<ModuleCreationOptions>('/modules/creation-options');
+}
+
+/** Saves the edited module through the active session. */
+export async function updateModuleAction(id: string, fields: FormData): Promise<WorkflowResult> {
+  if (!await allowSessionAction()) return rejectedOrigin();
+  const input = moduleFormInput(fields);
+  if (!isUuid(id) || !input) return invalidModuleInput();
+  const result = await workflowRequest(`/modules/${id}`, 'PATCH', input);
+  if (result.kind === 'response' && result.response.status === 400) return invalidModuleInput();
+  return workflowResult(result);
+}
+
+function moduleFormInput(fields: FormData) {
+  if (!(fields instanceof FormData)) return;
+  const rawSubject = fields.get('subject');
+  const subject = typeof rawSubject === 'string' ? rawSubject.trim() : '';
+  const semester = fields.get('semester');
+  const year = fields.get('year');
+  const teacherId = fields.get('teacherId') || undefined;
+  if (!subject || subject.length > 255 ||
+      (semester !== '1' && semester !== '2') || typeof year !== 'string' || !/^[1-9][0-9]{3}$/.test(year) ||
+      (teacherId !== undefined && !isUuid(teacherId))) return;
+  return { subject, semester: Number(semester), year: Number(year), teacherId };
+}
+
+function invalidModuleInput() {
+  return { kind: 'error', message: 'Проверьте предмет, семестр, год и преподавателя.' } as const;
+}
+
 /** Loads the module and its current roster through the active session. */
 export async function moduleAction(id: string): Promise<ModuleResult> {
   if (!await allowSessionAction()) return rejectedOrigin();
   if (!isUuid(id)) return { kind: 'not-found' };
   const path = `/modules/${id}`;
-  const card = await readModulePart<ModuleSummary>(path);
+  const card = await readModulePart<ModuleCard>(path);
   if (card.kind !== 'ok') return card;
   const roster = await readModulePart<ModuleRoster>(`${path}/roster`);
-  if (roster.kind !== 'ok') return roster;
+  if (roster.kind !== 'ok' && (roster.kind !== 'forbidden' || !card.data.canEdit)) return roster;
   const participants = await readModulePart<ModuleParticipants>(`${path}/participants`);
   if (participants.kind === 'expired' || participants.kind === 'not-found') return participants;
   return {
-    kind: 'module', module: card.data, roster: roster.data,
+    kind: 'module', module: card.data, roster: roster.kind === 'ok' ? roster.data : null,
     participants: participants.kind === 'ok' ? participants.data : null,
     participantError: participants.kind === 'error',
   };

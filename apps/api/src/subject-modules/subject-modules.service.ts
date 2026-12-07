@@ -25,6 +25,8 @@ export interface ModuleDetails extends ModuleSummary {
   createdById: string | null;
 }
 export interface ModuleCard extends ModuleDetails {
+  canEdit: boolean;
+  showGroupmates: boolean;
   groups: { id: string; name: string; type: 'regular' | 'individual' }[];
 }
 export interface ModuleRoster {
@@ -58,11 +60,11 @@ export class SubjectModules {
     if (!isModuleStaff(roles) && !roles.some(role => role === 'tutor' || role === 'parent' || role === 'student')) {
       throw new ForbiddenException();
     }
-    const [row]: { visible: boolean; modules: (ModuleSummary & { enrolled: boolean })[] }[] = await this.db.query(
+    const [row]: { visible: boolean; modules: (ModuleSummary & { enrolled: boolean; createdById: string | null })[] }[] = await this.db.query(
       studentScopeSql() + `, ${enrollmentsSql()}
        SELECT permission.visible, COALESCE((
          SELECT jsonb_agg(to_jsonb(summary) ORDER BY subject, period, id) FROM (
-           SELECT ${summaryColumns()}, EXISTS (
+           SELECT ${summaryColumns()}, m.created_by_id AS "createdById", EXISTS (
              SELECT 1 FROM enrollments e WHERE e.module_id=m.id AND e.student_id=$1
            ) AS enrolled FROM subject_modules m JOIN users teacher ON teacher.id=m.teacher_id
            WHERE permission.visible AND EXISTS (
@@ -77,9 +79,9 @@ export class SubjectModules {
     );
     if (!row) throw new NotFoundException();
     if (!row.visible) throw new ForbiddenException();
-    return row.modules.map(({ enrolled, ...summary }) => ({
+    return row.modules.map(({ enrolled, createdById, ...summary }) => ({
       ...summary,
-      canOpen: canAccessModule({ id: actorId, roles, enrolled }, { id: summary.id, teacherId: summary.teacher.id }, { type: 'open' }),
+      canOpen: canAccessModule({ id: actorId, roles, enrolled }, { id: summary.id, teacherId: summary.teacher.id, createdById }, { type: 'open' }),
     }));
   }
 
@@ -96,7 +98,7 @@ export class SubjectModules {
     return this.db.query(
       `WITH ${enrollmentsSql()}
        SELECT ${detailColumns()} FROM subject_modules m JOIN users teacher ON teacher.id=m.teacher_id
-       WHERE $2 OR ($3 AND m.teacher_id=$1) OR ($4 AND EXISTS (
+       WHERE $2 OR ($3 AND (m.teacher_id=$1 OR m.created_by_id=$1)) OR ($4 AND EXISTS (
          SELECT 1 FROM enrollments e WHERE e.module_id=m.id AND e.student_id=$1
        ))
        ORDER BY m.subject, m.year DESC NULLS LAST, m.semester DESC NULLS LAST, m.id`,
@@ -125,7 +127,7 @@ export class SubjectModules {
   /** Checks a module operation using live account and membership data. */
   async requireAction(actorId: string, id: string, action: ModuleAction, db: QueryDatabase = this.db): Promise<ModuleCard> {
     const roles = await activeRoles(db, actorId);
-    const [row]: (ModuleCard & { enrolled: boolean })[] = await db.query(
+    const [row]: (Omit<ModuleCard, 'canEdit' | 'showGroupmates'> & { enrolled: boolean })[] = await db.query(
       `WITH ${enrollmentsSql()}
        SELECT ${detailColumns()}, EXISTS (
          SELECT 1 FROM enrollments e WHERE e.module_id=m.id AND e.student_id=$2
@@ -140,10 +142,14 @@ export class SubjectModules {
     );
     if (!row) throw new NotFoundException();
     const { enrolled, ...summary } = row;
-    if (!canAccessModule({ id: actorId, roles, enrolled }, { id: summary.id, teacherId: summary.teacher.id }, action)) {
-      throw new ForbiddenException();
-    }
-    return summary;
+    const actor = { id: actorId, roles, enrolled };
+    const module = { id: summary.id, teacherId: summary.teacher.id, createdById: summary.createdById };
+    if (!canAccessModule(actor, module, action)) throw new ForbiddenException();
+    return {
+      ...summary,
+      canEdit: canAccessModule(actor, module, { type: 'edit' }),
+      showGroupmates: roles.includes('student') && !roles.includes('tutor') && !isModuleStaff(roles),
+    };
   }
 
   /** Returns names of other active participants and, separately, those in the viewer's linked groups. */
@@ -206,10 +212,32 @@ export class SubjectModules {
            VALUES ($1,$2,$3,$4,$5,$6) RETURNING *
          )
          SELECT ${detailColumns()} FROM inserted m JOIN users teacher ON teacher.id=m.teacher_id`,
-        [input.subject, `${input.semester} семестр ${input.year}`, teacherId, input.semester, input.year, actorId],
+        [input.subject, modulePeriod(input), teacherId, input.semester, input.year, actorId],
       );
       return row;
     }, ({ id }) => ({ objectId: id }));
+  }
+
+  /** Updates module details and optionally assigns a teacher using staff privileges. */
+  async update(actorId: string, id: string, input: NewModule): Promise<void> {
+    const { teacherId } = input;
+    const event = { actorId, objectType: 'module', objectId: id } as const;
+    await auditMutation(this.db, { ...event, action: 'module.updated' }, async tx => {
+      await lockAccounts(tx, actorId, ...(teacherId ? [teacherId] : []));
+      await lockModule(tx, id);
+      const current = await this.requireAction(actorId, id, { type: 'edit' }, tx);
+      if (teacherId) {
+        if (!isModuleStaff(await activeRoles(tx, actorId))) throw new ForbiddenException();
+        await requireTeacher(tx, teacherId);
+      }
+      await tx.query(
+        'UPDATE subject_modules SET subject=$2, semester=$3, year=$4, period=$5, teacher_id=COALESCE($6, teacher_id) WHERE id=$1',
+        [id, input.subject, input.semester, input.year, modulePeriod(input), teacherId ?? null],
+      );
+      if (teacherId && teacherId !== current.teacher.id) {
+        await recordAudit(tx, { ...event, action: 'module.teacher_assigned', relatedId: teacherId });
+      }
+    });
   }
 
   /** Assigns an eligible teacher when the actor has module-wide administrative rights. */
@@ -338,6 +366,10 @@ function summaryColumns(): string {
 
 function detailColumns(): string {
   return `${summaryColumns()}, m.semester, m.year, m.created_by_id AS "createdById"`;
+}
+
+function modulePeriod({ semester, year }: Pick<NewModule, 'semester' | 'year'>): string {
+  return `${semester} семестр ${year}`;
 }
 
 function enrollmentsSql(): string {

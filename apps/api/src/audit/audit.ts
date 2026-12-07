@@ -6,7 +6,7 @@ type AuditAction =
   | 'registration.approved' | 'registration.rejected'
   | 'relationship.added' | 'relationship.removed'
   | 'class.created' | 'class.renamed' | 'class.deleted'
-  | 'module.created' | 'module.teacher_assigned'
+  | 'module.created' | 'module.updated' | 'module.teacher_assigned'
   | 'module.group_added' | 'module.group_removed' | 'module.student_added' | 'module.student_removed'
   | 'student.education_finished' | 'student.archived' | 'student.transferred'
   | 'role.assigned' | 'role.removed'
